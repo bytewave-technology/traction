@@ -283,9 +283,9 @@ func (s *SQLiteStore) RemoveOrganizationMember(ctx context.Context, orgID, userI
 func (s *SQLiteStore) CreateProject(ctx context.Context, p *store.Project) error {
 	nowMs := p.CreatedAt.UTC().UnixMilli()
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO projects (id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.OrganizationID, p.Name, p.PublicWriteKey, p.SecretAPIKey, boolToInt(p.ReplayEnabled), p.AllowedDomains, nowMs,
+		`INSERT INTO projects (id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at, is_demo)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.OrganizationID, p.Name, p.PublicWriteKey, p.SecretAPIKey, boolToInt(p.ReplayEnabled), p.AllowedDomains, nowMs, boolToInt(p.IsDemo),
 	)
 	if isUniqueConstraintErr(err) {
 		return store.ErrConflict
@@ -319,10 +319,10 @@ func (s *SQLiteStore) GetProject(ctx context.Context, projectID string) (*store.
 	var replayInt int
 	var createdMs int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at
+		`SELECT id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at, is_demo
 		 FROM projects WHERE id = ?`,
 		projectID,
-	).Scan(&p.ID, &p.OrganizationID, &p.Name, &p.PublicWriteKey, &p.SecretAPIKey, &replayInt, &p.AllowedDomains, &createdMs)
+	).Scan(&p.ID, &p.OrganizationID, &p.Name, &p.PublicWriteKey, &p.SecretAPIKey, &replayInt, &p.AllowedDomains, &createdMs, &p.IsDemo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound
 	}
@@ -339,10 +339,10 @@ func (s *SQLiteStore) getProjectWhere(ctx context.Context, where string, args ..
 	var replayInt int
 	var createdMs int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at
+		`SELECT id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at, is_demo
 		 FROM projects WHERE `+where,
 		args...,
-	).Scan(&p.ID, &p.OrganizationID, &p.Name, &p.PublicWriteKey, &p.SecretAPIKey, &replayInt, &p.AllowedDomains, &createdMs)
+	).Scan(&p.ID, &p.OrganizationID, &p.Name, &p.PublicWriteKey, &p.SecretAPIKey, &replayInt, &p.AllowedDomains, &createdMs, &p.IsDemo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound
 	}
@@ -356,7 +356,7 @@ func (s *SQLiteStore) getProjectWhere(ctx context.Context, where string, args ..
 
 func (s *SQLiteStore) ListProjects(ctx context.Context, orgID string) ([]store.Project, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at
+		`SELECT id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at, is_demo
 		 FROM projects WHERE organization_id = ? ORDER BY created_at ASC`,
 		orgID,
 	)
@@ -370,7 +370,7 @@ func (s *SQLiteStore) ListProjects(ctx context.Context, orgID string) ([]store.P
 		var p store.Project
 		var replayInt int
 		var createdMs int64
-		if err := rows.Scan(&p.ID, &p.OrganizationID, &p.Name, &p.PublicWriteKey, &p.SecretAPIKey, &replayInt, &p.AllowedDomains, &createdMs); err != nil {
+		if err := rows.Scan(&p.ID, &p.OrganizationID, &p.Name, &p.PublicWriteKey, &p.SecretAPIKey, &replayInt, &p.AllowedDomains, &createdMs, &p.IsDemo); err != nil {
 			return nil, err
 		}
 		p.ReplayEnabled = replayInt != 0
@@ -382,7 +382,7 @@ func (s *SQLiteStore) ListProjects(ctx context.Context, orgID string) ([]store.P
 
 func (s *SQLiteStore) CountProjects(ctx context.Context, orgID string) (int, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE organization_id = ?`, orgID).Scan(&count)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE organization_id = ? AND is_demo = 0`, orgID).Scan(&count)
 	return count, err
 }
 

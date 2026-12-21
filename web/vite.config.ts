@@ -15,7 +15,9 @@ export default defineConfig({
       '/api': 'http://localhost:8080',
       '/ingest': 'http://localhost:8080',
       '/sdk.js': 'http://localhost:8080',
+      '/sdk/': 'http://localhost:8080',
       '/healthz': 'http://localhost:8080',
+      '/demo': 'http://localhost:8080',
     },
   },
   build: {

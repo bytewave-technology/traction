@@ -1,226 +1,89 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, CheckCircle2 } from 'lucide-react';
-import { api, type Project } from '@/lib/api';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { api } from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { BrandLogo } from '@/components/BrandLogo';
-import { InstallSnippet } from '@/components/InstallSnippet';
-import { ShaderBackdrop } from '@/components/ShaderBackdrop';
-import { SquircleFrame } from '@/components/ui/squircle-frame';
+import { Ramp } from '@/components/Ramp';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { useTheme } from '@/lib/theme';
+import { Field, Input } from '@/components/ui/input';
+import { errorMessage } from '@/components/ui/page';
+
+// The password was right, but the browser threw the session away: in production
+// it is only kept over HTTPS.
+const NOT_KEPT =
+  window.location.protocol === 'http:'
+    ? 'Your browser didn’t keep the sign-in, because this address has no HTTPS. Open Traction over HTTPS, or start the server with APP_ENV=development while you try it out.'
+    : 'Your browser didn’t keep the sign-in. Allow cookies for this address and try again.';
 
 export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
   const navigate = useNavigate();
-  const { refreshAuth } = useApp();
-  const { theme } = useTheme();
-
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [name, setName] = useState('');
-  const [orgName, setOrgName] = useState('');
+  const [params] = useSearchParams();
+  const { user, loading, refreshAuth } = useApp();
+  const [form, setForm] = useState({ name: '', org_name: '', email: '', password: '' });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [createdProject, setCreatedProject] = useState<Project | null>(null);
-  const [testVerified, setTestVerified] = useState(false);
+  const signup = mode === 'signup';
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  // Only ever a page of ours: never follow a link to another site.
+  const next = params.get('next');
+  const after = next && /^\/app(\/|\?|$)/.test(next) ? next : '/app';
+
+  if (user && !loading && !submitting) return <Navigate to={after} replace />;
+
+  const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [key]: e.target.value }));
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSubmitting(true);
     try {
-      if (mode === 'signup') {
-        const res = await api.signup({
-          email,
-          password,
-          name,
-          org_name: orgName || undefined,
-        });
-        await refreshAuth();
-        setCreatedProject(res.default_project);
+      if (signup) {
+        const res = await api.signup({ ...form, org_name: form.org_name || undefined });
+        if (!(await refreshAuth())) throw new Error(NOT_KEPT);
+        navigate(`/app/${res.default_project.id}/setup`, { replace: true });
       } else {
-        await api.login({ email, password });
-        await refreshAuth();
-        navigate('/app');
+        await api.login({ email: form.email, password: form.password });
+        if (!(await refreshAuth())) throw new Error(NOT_KEPT);
+        navigate(after, { replace: true });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed');
+      setError(errorMessage(err));
     } finally {
       setSubmitting(false);
     }
   };
 
-  if (createdProject) {
-    return (
-      <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-background px-4 py-12">
-        <ShaderBackdrop
-          alpha={theme === 'dark' ? 0.48 : 0.36}
-          className="pointer-events-none absolute inset-0 h-full w-full"
-        />
-        <div className="relative w-full max-w-xl skel-in">
-          <SquircleFrame
-            header={
-              <div className="flex items-center justify-between">
-                <BrandLogo size="sm" />
-                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-positive">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Workspace ready
-                </span>
-              </div>
-            }
-            innerClassName="p-6"
-          >
-            <h1 className="text-lg font-normal tracking-tight text-foreground">
-              Install Traction in 10 seconds
-            </h1>
-            <p className="mt-1 text-xs leading-relaxed text-muted">
-              Your organization and <span className="font-mono text-foreground">{createdProject.name}</span>{' '}
-              project are live. Drop in the snippet, hand the prompt to your coding agent, or fire a test event now.
-            </p>
-
-            <div className="mt-5">
-              <InstallSnippet
-                projectId={createdProject.id}
-                publicKey={createdProject.public_write_key}
-                onTestSent={() => setTestVerified(true)}
-              />
-            </div>
-
-            {testVerified && (
-              <div className="mt-4 rounded-xl border border-positive/30 bg-positive/10 px-3 py-2 text-xs text-positive">
-                Test event ingested into SQLite WAL. Your dashboard is live!
-              </div>
-            )}
-
-            <div className="mt-6 flex items-center justify-between border-t border-border pt-4">
-              <span className="font-mono text-[11px] text-subtle">
-                Key: {createdProject.public_write_key.slice(0, 14)}...
-              </span>
-              <Button className="rounded-xl" onClick={() => navigate('/app')}>
-                Open dashboard
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-          </SquircleFrame>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-background px-4 py-12">
-      <ShaderBackdrop
-        alpha={theme === 'dark' ? 0.52 : 0.38}
-        className="pointer-events-none absolute inset-0 h-full w-full"
-      />
-      <div className="relative w-full max-w-sm skel-in">
-        <SquircleFrame
-          header={
-            <Link to="/" className="inline-flex items-center">
-              <BrandLogo size="sm" />
-            </Link>
-          }
-          innerClassName="p-6"
-        >
-          <h1 className="text-lg font-normal tracking-tight text-foreground">
-            {mode === 'signup' ? 'Create your workspace' : 'Welcome back'}
-          </h1>
-          <p className="mt-1 text-xs leading-relaxed text-muted">
-            {mode === 'signup'
-              ? 'Creates your organization, environments, and production project automatically.'
-              : 'Sign in to access your analytics, flags, and experiments.'}
-          </p>
-
-          <form onSubmit={handleSubmit} className="mt-5 space-y-3">
-            {mode === 'signup' && (
+    <div className="grid min-h-dvh lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+      <div className="flex flex-col px-5 py-6 sm:px-10">
+        <Link to="/" className="self-start rounded"><BrandLogo /></Link>
+        <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-10">
+          <h1 className="text-2xl font-semibold">{signup ? 'Create your account' : 'Sign in'}</h1>
+          <p className="mt-1.5 text-sm text-muted">{signup ? 'You get an organization with one project, ready to take events.' : 'Good to see you again.'}</p>
+          <form onSubmit={submit} className="mt-7 space-y-4">
+            {signup && (
               <>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-muted">Full name</label>
-                  <Input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Ada Lovelace"
-                    className="h-9 rounded-xl"
-                    required
-                    autoFocus
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-muted">
-                    Organization <span className="text-subtle">(optional)</span>
-                  </label>
-                  <Input
-                    value={orgName}
-                    onChange={(e) => setOrgName(e.target.value)}
-                    placeholder="Acme Corp"
-                    className="h-9 rounded-xl"
-                  />
-                </div>
+                <Field label="Your name"><Input value={form.name} onChange={set('name')} autoComplete="name" required autoFocus /></Field>
+                <Field label="Company or team" hint="Optional"><Input value={form.org_name} onChange={set('org_name')} autoComplete="organization" /></Field>
               </>
             )}
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-muted">Work email</label>
-              <Input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@company.com"
-                className="h-9 rounded-xl"
-                required
-                autoFocus={mode === 'login'}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-muted">Password</label>
-              <Input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === 'signup' ? 'At least 8 characters' : '••••••••'}
-                className="h-9 rounded-xl"
-                minLength={8}
-                required
-              />
-            </div>
-
-            {error && (
-              <div className="rounded-xl border border-negative/30 bg-negative/10 px-3 py-2 text-xs text-negative">
-                {error}
-              </div>
-            )}
-
-            <Button type="submit" className="w-full h-9 rounded-xl" disabled={submitting}>
-              {submitting
-                ? mode === 'signup'
-                  ? 'Creating workspace...'
-                  : 'Signing in...'
-                : mode === 'signup'
-                  ? 'Create workspace'
-                  : 'Sign in'}
+            <Field label="Email"><Input type="email" value={form.email} onChange={set('email')} autoComplete="email" required autoFocus={!signup} /></Field>
+            <Field label="Password" hint={signup ? 'At least 8 characters' : undefined}>
+              <Input type="password" value={form.password} onChange={set('password')} autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 8 : undefined} required />
+            </Field>
+            {error && <p role="alert" className="rounded-lg bg-negative/10 px-3 py-2.5 text-sm text-negative">{error}</p>}
+            <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+              {signup ? (submitting ? 'Creating your account…' : 'Create account') : submitting ? 'Signing in…' : 'Sign in'}
             </Button>
           </form>
-
-          <div className="mt-4 border-t border-border pt-4 text-center text-xs text-muted">
-            {mode === 'signup' ? (
-              <>
-                Already have an account?{' '}
-                <Link to="/login" className="font-medium text-primary hover:underline">
-                  Sign in
-                </Link>
-              </>
-            ) : (
-              <>
-                New to Traction?{' '}
-                <Link to="/signup" className="font-medium text-primary hover:underline">
-                  Create a free workspace
-                </Link>
-              </>
-            )}
-          </div>
-        </SquircleFrame>
+          <p className="mt-6 text-sm text-muted">
+            {signup ? 'Have an account?' : 'New here?'}{' '}
+            <Link to={{ pathname: signup ? '/login' : '/signup', search: params.toString() }} className="link">{signup ? 'Sign in' : 'Create an account'}</Link>
+          </p>
+        </main>
+      </div>
+      <div className="relative hidden overflow-hidden bg-[#2f56e0] lg:block" aria-hidden="true">
+        <Ramp white className="absolute inset-0 h-full w-full" />
       </div>
     </div>
   );

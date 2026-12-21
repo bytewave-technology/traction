@@ -36,6 +36,9 @@ var migrations = []migration{
 			`ALTER TABLE project_settings ADD COLUMN path_cleaning_json TEXT NOT NULL DEFAULT '[]'`,
 		})
 	}},
+	{version: 3, name: "sample_projects", fn: func(s *SQLiteStore) error {
+		return execStmts(s, []string{`ALTER TABLE projects ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0`})
+	}},
 }
 
 func (s *SQLiteStore) migrate() error {

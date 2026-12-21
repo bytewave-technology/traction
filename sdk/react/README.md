@@ -1,42 +1,74 @@
 # @traction/react
 
-Lightweight React & Next.js SDK for Traction Analytics, Feature Flags Pro, SSR bootstrapping, and Experiments.
+Traction for React and Next.js: analytics, feature flags and experiments.
 
-```tsx
-// app/layout.tsx (Next.js Server Component — zero flicker!)
-import { TractionProvider, bootstrapFromServer } from '@traction/react';
+## Install
 
-export default async function RootLayout({ children }) {
-  const bootstrap = await bootstrapFromServer({
-    apiKey: process.env.NEXT_PUBLIC_TRACTION_KEY!,
-    host: 'https://analytics.yourdomain.com',
-    distinctId: currentUser.id,
-    properties: { plan: currentUser.plan },
-  });
+Your Traction server hands out the SDK that matches it. Keep the file in your repository, so your builds don't depend on the server:
 
-  return (
-    <TractionProvider
-      apiKey={process.env.NEXT_PUBLIC_TRACTION_KEY!}
-      host="https://analytics.yourdomain.com"
-      distinctId={currentUser.id}
-      {...bootstrap}
-    >
-      {children}
-    </TractionProvider>
-  );
-}
+```bash
+curl --create-dirs -o vendor/traction-react.tgz https://analytics.example.com/sdk/react.tgz
+npm install ./vendor/traction-react.tgz
 ```
 
-```tsx
-import { FeatureGate, useFeatureFlag, useFeatureFlagPayload } from '@traction/react';
+## Use
 
-function CheckoutButton() {
-  const enabled = useFeatureFlag('new-checkout', false);
-  const config = useFeatureFlagPayload<{ label: string }>('new-checkout');
+```tsx
+import { TractionProvider } from '@traction/react';
+
+<TractionProvider
+  host="https://analytics.example.com"
+  apiKey="pk_..."
+  distinctId={user?.id}
+  userProps={user && { plan: user.plan }}
+>
+  <App />
+</TractionProvider>
+```
+
+The provider loads the browser script and counts pageviews, so the page needs no script tag. Giving it a `distinctId` identifies the person; taking it away signs them out.
+
+```tsx
+import { FeatureGate, useFeatureFlag, useTraction } from '@traction/react';
+
+function Checkout() {
+  const traction = useTraction();
+  const enabled = useFeatureFlag('new-checkout');
+  return <button onClick={() => traction.capture('order_paid', { total: 49 })}>{enabled ? 'Pay now' : 'Buy'}</button>;
+}
+
+<FeatureGate flag="new-editor" fallback={<OldEditor />}>
+  <NewEditor />
+</FeatureGate>
+```
+
+| Hook | Gives you |
+| --- | --- |
+| `useTraction()` | `capture`, `identify`, `group`, `register`, `reset`, `captureException`, `optIn`, `optOut` and the flags |
+| `useFeatureFlag(key, default?)` | Whether the flag is on |
+| `useFeatureFlagVariant(key, default?)` | The value of a flag with more than two answers |
+| `useFeatureFlagPayload(key)` | The data attached to the variant |
+
+## Flags in the first paint
+
+Work the flags out on the server and hand them to the provider:
+
+```tsx
+// app/layout.tsx
+import { TractionProvider } from '@traction/react';
+import { bootstrapFromServer } from '@traction/react/server';
+
+const host = 'https://analytics.example.com';
+const apiKey = process.env.NEXT_PUBLIC_TRACTION_KEY!;
+
+export default async function RootLayout({ children }) {
+  const flags = await bootstrapFromServer({ host, apiKey, distinctId: user.id });
   return (
-    <FeatureGate flag="new-checkout" fallback={<button>Buy</button>}>
-      <button>{config?.label ?? (enabled ? 'Instant Checkout' : 'Buy')}</button>
-    </FeatureGate>
+    <html lang="en">
+      <body>
+        <TractionProvider host={host} apiKey={apiKey} distinctId={user.id} {...flags}>{children}</TractionProvider>
+      </body>
+    </html>
   );
 }
 ```

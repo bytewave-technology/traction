@@ -1,24 +1,30 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Traction — Lightweight Product Analytics, Feature Flags Pro &amp; Experiments</title>
+    <title>Traction: product analytics, feature flags and experiments in one binary</title>
     <meta
       name="description"
-      content="Open-source, single-binary Product Analytics, Cookieless Web Analytics, Feature Flags Pro, A/B Experiments, Session Replay, and Error Tracking."
+      content="Analytics, feature flags, experiments, session replay, error tracking and surveys in one program you run yourself. No Kafka, no ClickHouse, no cookies."
     />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f1118" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Inter+Tight:wght@300;400;500;600&display=swap"
-      rel="stylesheet"
-    />
+    <script>
+      // The theme, before the first paint. The same rule as src/lib/theme.tsx.
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem('traction_theme'); } catch (e) {}
+        if (t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
   </head>
-  <body class="bg-background text-foreground antialiased selection:bg-primary/30 selection:text-foreground">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

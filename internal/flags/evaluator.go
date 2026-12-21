@@ -37,7 +37,7 @@ type EvaluationResult struct {
 	Variant   string          `json:"variant"`
 	Value     any             `json:"value"`
 	Payload   any             `json:"payload,omitempty"`
-	Reason    string          `json:"reason"` // DISABLED, PREREQUISITE_FAILED, OVERRIDE, RULE_MATCH, DEFAULT_ROLLOUT, NAMESPACE_EXCLUDED, NOT_FOUND
+	Reason    string          `json:"reason"` // DISABLED, PREREQUISITE_FAILED, OVERRIDE, RULE_MATCH, DEFAULT_ROLLOUT, NAMESPACE_EXCLUDED, NOT_IN_ROLLOUT
 	RuleIndex int             `json:"rule_index,omitempty"`
 	BucketBps int             `json:"bucket_bps"`
 	HashAttr  string          `json:"hash_attribute"`
@@ -222,9 +222,9 @@ func EvaluateFlag(
 			res.RuleIndex = idx
 			addTrace("rule", fmt.Sprintf("Rule #%d (%s) matched", idx+1, firstNonEmpty(rule.Description, "targeting")), true)
 			if len(rule.Weights) > 0 {
-				vk := pickWeightedVariant(rule.Weights, res.BucketBps, offVariantKey(f, cfg))
-				addTrace("bucket", fmt.Sprintf("Bucket %d/10000 selected variant %q", res.BucketBps, vk), true)
-				return applyVariant(res, f, vk, "RULE_MATCH", vk != offVariantKey(f, cfg))
+				vk, in := pickWeightedVariant(rule.Weights, res.BucketBps, offVariantKey(f, cfg))
+				addTrace("bucket", fmt.Sprintf("Bucket %d/10000 selected variant %q", res.BucketBps, vk), in)
+				return applyVariant(res, f, vk, rolloutReason("RULE_MATCH", in), vk != offVariantKey(f, cfg))
 			}
 			rolloutBps := rule.RolloutBps
 			if rolloutBps <= 0 {
@@ -239,16 +239,16 @@ func EvaluateFlag(
 				return applyVariant(res, f, vk, "RULE_MATCH", vk != offVariantKey(f, cfg))
 			}
 			addTrace("bucket", fmt.Sprintf("Bucket %d >= %d bps -> off variant", res.BucketBps, rolloutBps), false)
-			return applyVariant(res, f, offVariantKey(f, cfg), "RULE_MATCH", false)
+			return applyVariant(res, f, offVariantKey(f, cfg), rolloutReason("RULE_MATCH", rolloutBps > 0), false)
 		}
 		addTrace("rule", fmt.Sprintf("Rule #%d did not match", idx+1), false)
 	}
 
 	// Default / fallthrough rollout.
 	if len(cfg.DefaultWeights) > 0 {
-		vk := pickWeightedVariant(cfg.DefaultWeights, res.BucketBps, offVariantKey(f, cfg))
-		addTrace("default", fmt.Sprintf("Weighted rollout bucket %d/10000 -> %q", res.BucketBps, vk), true)
-		return applyVariant(res, f, vk, "DEFAULT_ROLLOUT", vk != offVariantKey(f, cfg))
+		vk, in := pickWeightedVariant(cfg.DefaultWeights, res.BucketBps, offVariantKey(f, cfg))
+		addTrace("default", fmt.Sprintf("Weighted rollout bucket %d/10000 -> %q", res.BucketBps, vk), in)
+		return applyVariant(res, f, vk, rolloutReason("DEFAULT_ROLLOUT", in), vk != offVariantKey(f, cfg))
 	}
 	if cfg.RolloutBps >= 10000 {
 		vk := defaultVariantKey(f, cfg)
@@ -261,7 +261,16 @@ func EvaluateFlag(
 		return applyVariant(res, f, vk, "DEFAULT_ROLLOUT", vk != offVariantKey(f, cfg))
 	}
 	addTrace("default", fmt.Sprintf("Rollout bucket %d >= %d bps -> off variant", res.BucketBps, cfg.RolloutBps), false)
-	return applyVariant(res, f, offVariantKey(f, cfg), "DEFAULT_ROLLOUT", false)
+	return applyVariant(res, f, offVariantKey(f, cfg), rolloutReason("DEFAULT_ROLLOUT", cfg.RolloutBps > 0), false)
+}
+
+// rolloutReason tells who drew the off variant from who took no part in the
+// draw: the first are an experiment's control, the second don't count in it.
+func rolloutReason(reason string, in bool) string {
+	if !in {
+		return "NOT_IN_ROLLOUT"
+	}
+	return reason
 }
 
 func applyVariant(res EvaluationResult, f store.FeatureFlag, variantKey, reason string, enabled bool) EvaluationResult {
@@ -291,7 +300,7 @@ func applyVariant(res EvaluationResult, f store.FeatureFlag, variantKey, reason 
 	return res
 }
 
-func pickWeightedVariant(weights map[string]int, bucketBps int, fallback string) string {
+func pickWeightedVariant(weights map[string]int, bucketBps int, fallback string) (string, bool) {
 	keys := make([]string, 0, len(weights))
 	for k := range weights {
 		keys = append(keys, k)
@@ -305,10 +314,10 @@ func pickWeightedVariant(weights map[string]int, bucketBps int, fallback string)
 		}
 		cum += w
 		if bucketBps < cum {
-			return k
+			return k, true
 		}
 	}
-	return fallback
+	return fallback, false
 }
 
 func resolveHashValue(attr string, ec EvalContext) string {

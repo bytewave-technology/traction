@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +50,51 @@ type flagConfig struct {
 	OffVariantKey     string         `json:"off_variant_key"`
 	DefaultWeights    map[string]int `json:"default_weights"`
 	RolloutBps        int            `json:"rollout_bps"`
+	Rules             []flagRule     `json:"rules,omitempty"`
+	Overrides         []flagOverride `json:"overrides,omitempty"`
+	Prerequisites     []flagPrereq   `json:"prerequisites,omitempty"`
 	Version           int            `json:"version"`
+}
+
+type flagCondition struct {
+	Kind     string `json:"kind,omitempty"` // cohorts only: event or property
+	Source   string `json:"source,omitempty"`
+	Property string `json:"property"`
+	Operator string `json:"operator"`
+	Value    any    `json:"value"`
+}
+
+type flagRule struct {
+	Conditions []flagCondition   `json:"conditions"`
+	OrGroups   [][]flagCondition `json:"or_groups,omitempty"`
+	VariantKey string            `json:"variant_key,omitempty"`
+	Weights    map[string]int    `json:"weights,omitempty"`
+	RolloutBps int               `json:"rollout_bps,omitempty"`
+}
+
+type flagOverride struct {
+	Attribute  string `json:"attribute"`
+	Value      string `json:"value"`
+	VariantKey string `json:"variant_key"`
+}
+
+type flagPrereq struct {
+	FlagKey    string `json:"flag_key"`
+	VariantKey string `json:"variant_key,omitempty"`
+}
+
+type flagSegment struct {
+	Conditions  []flagCondition   `json:"conditions"`
+	OrGroups    [][]flagCondition `json:"or_groups,omitempty"`
+	IncludedIDs []string          `json:"included_ids"`
+	ExcludedIDs []string          `json:"excluded_ids"`
+}
+
+type flagCohort struct {
+	Definition struct {
+		Match      string          `json:"match"`
+		Conditions []flagCondition `json:"conditions"`
+	} `json:"definition"`
 }
 
 type flagDef struct {
@@ -64,8 +110,10 @@ type flagDef struct {
 }
 
 type definitionsBundle struct {
-	Version int64     `json:"version"`
-	Flags   []flagDef `json:"flags"`
+	Version  int64                  `json:"version"`
+	Flags    []flagDef              `json:"flags"`
+	Segments map[string]flagSegment `json:"segments,omitempty"`
+	Cohorts  map[string]flagCohort  `json:"cohorts,omitempty"`
 }
 
 type Client struct {
@@ -73,6 +121,7 @@ type Client struct {
 	http    *http.Client
 	mu      sync.RWMutex
 	flags   map[string]flagDef
+	bundle  definitionsBundle
 	etag    string
 	queue   []Event
 	exposed map[string]struct{}
@@ -124,84 +173,426 @@ func (c *Client) Group(groupType, groupKey string, traits map[string]any) {
 	})
 }
 
+// IsFeatureEnabled tells whether the flag is on for a person. props are what
+// you know of them, for the flag's rules: {"plan": "team"}. Rules on a group
+// read props["$groups"]: {"workspace": map[string]any{"group_key": "acme", "plan": "team"}}.
 func (c *Client) IsFeatureEnabled(flagKey, distinctID string, props map[string]any, defaultVal bool) bool {
-	val, variant, ver, ok := c.evalLocal(flagKey, distinctID, props)
+	res, ok := c.evalLocal(flagKey, distinctID, props)
 	if !ok {
 		return defaultVal
 	}
-	c.recordExposure(distinctID, flagKey, variant, ver)
-	if b, isBool := val.(bool); isBool {
-		return b
-	}
-	return variant != "false" && variant != "off"
+	return res.enabled
 }
 
+// GetFeatureFlag returns the flag's value for a person, and which variant it is.
 func (c *Client) GetFeatureFlag(flagKey, distinctID string, props map[string]any, defaultVal any) (any, string) {
-	val, variant, ver, ok := c.evalLocal(flagKey, distinctID, props)
+	res, ok := c.evalLocal(flagKey, distinctID, props)
 	if !ok {
 		return defaultVal, ""
 	}
-	c.recordExposure(distinctID, flagKey, variant, ver)
-	return val, variant
+	return res.value, res.variant
 }
 
-func (c *Client) evalLocal(flagKey, distinctID string, props map[string]any) (any, string, int, bool) {
+func (c *Client) evalLocal(flagKey, distinctID string, props map[string]any) (flagResult, bool) {
 	c.mu.RLock()
 	f, ok := c.flags[flagKey]
+	e := flagEval{id: distinctID, props: props, flags: c.flags, segments: c.bundle.Segments}
+	cohorts := c.bundle.Cohorts
 	c.mu.RUnlock()
 	if !ok || f.Config == nil {
-		return nil, "", 0, false
+		return flagResult{}, false
 	}
-	if !f.Config.Enabled {
-		return variantValue(f, f.Config.OffVariantKey), f.Config.OffVariantKey, f.Config.Version, true
-	}
-	unit := distinctID
-	if f.HashAttribute != "" && f.HashAttribute != "distinct_id" && props != nil {
-		if v, ok := props[f.HashAttribute]; ok && v != nil {
-			unit = fmt.Sprint(v)
+	e.readGroups()
+	e.readCohorts(cohorts)
+	res := e.evaluate(f, map[string]bool{})
+	c.recordExposure(distinctID, flagKey, res)
+	return res, true
+}
+
+type flagResult struct {
+	enabled bool
+	variant string
+	value   any
+	reason  string
+	version int
+}
+
+// flagEval decides flags for one person, exactly as the server does: both are
+// checked against sdk/testdata/flag-cases.json.
+type flagEval struct {
+	id       string
+	props    map[string]any
+	groups   map[string]map[string]any
+	cohorts  map[string]bool
+	flags    map[string]flagDef
+	segments map[string]flagSegment
+}
+
+func (e *flagEval) readGroups() {
+	switch g := e.props["$groups"].(type) {
+	case map[string]map[string]any:
+		e.groups = g
+	case map[string]any:
+		e.groups = map[string]map[string]any{}
+		for k, v := range g {
+			if m, ok := v.(map[string]any); ok {
+				e.groups[k] = m
+			} else if v != nil {
+				e.groups[k] = map[string]any{"group_key": fmt.Sprint(v)}
+			}
 		}
 	}
+}
+
+// readCohorts finds the cohorts the person's properties put them in. Cohorts of
+// people who did something need the server: pass what you know as a property.
+func (e *flagEval) readCohorts(cohorts map[string]flagCohort) {
+	e.cohorts = map[string]bool{}
+	for id, coh := range cohorts {
+		conds := coh.Definition.Conditions
+		anyOf := strings.EqualFold(coh.Definition.Match, "any")
+		in := len(conds) > 0 && !anyOf
+		for _, c := range conds {
+			if c.Kind == "event" {
+				in = false
+				break
+			}
+			c.Source = ""
+			if c.Operator == "" {
+				c.Operator = "equals"
+			}
+			if ok := e.matches(c); ok == anyOf {
+				in = anyOf
+				if !anyOf {
+					break
+				}
+			}
+		}
+		if in {
+			e.cohorts[id] = true
+		}
+	}
+}
+
+func (e *flagEval) evaluate(f flagDef, visited map[string]bool) flagResult {
+	cfg := f.Config
+	off := "false"
+	if len(f.Variants) > 0 {
+		off = f.Variants[0].Key
+	}
+	if cfg != nil && cfg.OffVariantKey != "" {
+		off = cfg.OffVariantKey
+	}
+	give := func(variant, reason string, enabled bool) flagResult {
+		res := flagResult{enabled: enabled, variant: variant, value: variantValue(f, variant), reason: reason}
+		if cfg != nil {
+			res.version = cfg.Version
+		}
+		if b, ok := res.value.(bool); ok && f.Type == "boolean" {
+			res.enabled = b
+		}
+		return res
+	}
+	if cfg == nil || !cfg.Enabled {
+		return give(off, "DISABLED", false)
+	}
+	on := "true"
+	if len(f.Variants) > 0 {
+		on = f.Variants[len(f.Variants)-1].Key
+	}
+	if cfg.DefaultVariantKey != "" {
+		on = cfg.DefaultVariantKey
+	}
+
+	if len(cfg.Prerequisites) > 0 {
+		visited[f.Key] = true
+		for _, pre := range cfg.Prerequisites {
+			pf, ok := e.flags[pre.FlagKey]
+			if !ok || visited[pre.FlagKey] {
+				return give(off, "PREREQUISITE_FAILED", false)
+			}
+			res := e.evaluate(pf, visited)
+			if pre.VariantKey != "" && res.variant != pre.VariantKey || pre.VariantKey == "" && !res.enabled {
+				return give(off, "PREREQUISITE_FAILED", false)
+			}
+		}
+	}
+	for _, ov := range cfg.Overrides {
+		if v := e.attribute(ov.Attribute); v != "" && v == ov.Value {
+			return give(ov.VariantKey, "OVERRIDE", true)
+		}
+	}
+
+	unit := e.attribute(f.HashAttribute)
 	if f.NamespaceID != "" && f.NamespaceRange != nil {
-		startBps, endBps := f.NamespaceRange[0], f.NamespaceRange[1]
-		if endBps > startBps && (startBps > 0 || endBps < 10000) {
-			nsKey := f.NamespaceKey
-			if nsKey == "" {
-				nsKey = f.NamespaceID
+		start, end := f.NamespaceRange[0], f.NamespaceRange[1]
+		if end > start && (start > 0 || end < 10000) {
+			key := f.NamespaceKey
+			if key == "" {
+				key = f.NamespaceID
 			}
-			nh := fnv.New64a()
-			_, _ = nh.Write([]byte("ns:" + f.NamespaceID + ":" + nsKey + ":" + unit))
-			nb := int(nh.Sum64() % 10000)
-			if nb < startBps || nb >= endBps {
-				return variantValue(f, f.Config.OffVariantKey), f.Config.OffVariantKey, f.Config.Version, true
+			if b := flagBucket("ns:"+f.NamespaceID, key, unit); b < start || b >= end {
+				return give(off, "NAMESPACE_EXCLUDED", false)
 			}
 		}
 	}
 
-	h := fnv.New64a()
-	if f.Salt != "" {
-		_, _ = h.Write([]byte(f.Salt + ":"))
-	}
-	_, _ = h.Write([]byte(f.Key + ":" + unit))
-	bucket := int(h.Sum64() % 10000)
-
-	if len(f.Config.DefaultWeights) > 0 {
-		keys := make([]string, 0, len(f.Config.DefaultWeights))
-		for k := range f.Config.DefaultWeights {
+	bucket := flagBucket(f.Salt, f.Key, unit)
+	draw := func(weights map[string]int, reason string) flagResult {
+		keys := make([]string, 0, len(weights))
+		for k := range weights {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		cum := 0
+		sum := 0
 		for _, k := range keys {
-			cum += f.Config.DefaultWeights[k]
-			if bucket < cum {
-				return variantValue(f, k), k, f.Config.Version, true
+			if weights[k] <= 0 {
+				continue
+			}
+			if sum += weights[k]; bucket < sum {
+				return give(k, reason, k != off)
 			}
 		}
+		return give(off, "NOT_IN_ROLLOUT", false)
 	}
-	if f.Config.RolloutBps >= 10000 || (f.Config.RolloutBps > 0 && bucket < f.Config.RolloutBps) {
-		return variantValue(f, f.Config.DefaultVariantKey), f.Config.DefaultVariantKey, f.Config.Version, true
+	share := func(bps int, variant, reason string) flagResult {
+		switch {
+		case bps <= 0:
+			return give(off, "NOT_IN_ROLLOUT", false)
+		case bps >= 10000 || bucket < bps:
+			return give(variant, reason, variant != off)
+		}
+		return give(off, reason, false)
 	}
-	return variantValue(f, f.Config.OffVariantKey), f.Config.OffVariantKey, f.Config.Version, true
+	for _, rule := range cfg.Rules {
+		if !e.matchesAny(rule.Conditions, rule.OrGroups) {
+			continue
+		}
+		if len(rule.Weights) > 0 {
+			return draw(rule.Weights, "RULE_MATCH")
+		}
+		bps, variant := rule.RolloutBps, rule.VariantKey
+		if bps <= 0 && variant != "" {
+			bps = 10000
+		}
+		if variant == "" {
+			variant = on
+		}
+		return share(bps, variant, "RULE_MATCH")
+	}
+	if len(cfg.DefaultWeights) > 0 {
+		return draw(cfg.DefaultWeights, "DEFAULT_ROLLOUT")
+	}
+	return share(cfg.RolloutBps, on, "DEFAULT_ROLLOUT")
+}
+
+func flagBucket(salt, key, unit string) int {
+	h := fnv.New64a()
+	if salt != "" {
+		_, _ = h.Write([]byte(salt + ":"))
+	}
+	_, _ = h.Write([]byte(key + ":" + unit))
+	return int(h.Sum64() % 10000)
+}
+
+// attribute reads what a flag is drawn by: a property, "group:workspace" (the
+// group's key), "group:workspace.plan", or the person's ID.
+func (e *flagEval) attribute(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "distinct_id" {
+		return e.id
+	}
+	v := e.props[name]
+	if g, ok := strings.CutPrefix(name, "group:"); ok {
+		kind, prop, found := strings.Cut(g, ".")
+		if !found {
+			prop = "group_key"
+		}
+		v = e.groups[kind][prop]
+	}
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
+func (e *flagEval) matchesAny(conds []flagCondition, orGroups [][]flagCondition) bool {
+	if len(orGroups) == 0 {
+		orGroups = [][]flagCondition{conds}
+	}
+next:
+	for _, group := range orGroups {
+		for _, c := range group {
+			if !e.matches(c) {
+				continue next
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (e *flagEval) inSegment(key string) bool {
+	seg, ok := e.segments[key]
+	if !ok {
+		return false
+	}
+	for _, id := range seg.ExcludedIDs {
+		if id == e.id {
+			return false
+		}
+	}
+	for _, id := range seg.IncludedIDs {
+		if id == e.id {
+			return true
+		}
+	}
+	return len(seg.Conditions)+len(seg.OrGroups) > 0 && e.matchesAny(seg.Conditions, seg.OrGroups)
+}
+
+func (e *flagEval) matches(c flagCondition) bool {
+	op, target := strings.ToLower(strings.TrimSpace(c.Operator)), fmt.Sprint(c.Value)
+	switch op {
+	case "in_segment":
+		return e.inSegment(target)
+	case "not_in_segment":
+		return !e.inSegment(target)
+	case "in_cohort":
+		return e.cohorts[target]
+	case "not_in_cohort":
+		return !e.cohorts[target]
+	case "in_group":
+		return e.groups[target] != nil
+	}
+
+	var raw any
+	if kind, ok := strings.CutPrefix(c.Source, "group:"); ok {
+		raw = e.groups[kind][c.Property]
+	} else if c.Property == "distinct_id" {
+		if e.id != "" {
+			raw = e.id
+		}
+	} else {
+		raw = e.props[c.Property]
+	}
+	actual := fmt.Sprint(raw)
+	switch op {
+	case "exists":
+		return raw != nil && actual != ""
+	case "not_exists":
+		return raw == nil || actual == ""
+	case "is_true":
+		return flagTruthy(raw)
+	case "is_false":
+		return raw != nil && !flagTruthy(raw)
+	}
+	if raw == nil {
+		return op == "not_equals" || op == "neq" || op == "not_contains" || op == "not_in"
+	}
+
+	switch op {
+	case "equals", "eq", "=":
+		return actual == target
+	case "not_equals", "neq", "!=":
+		return actual != target
+	case "contains":
+		return strings.Contains(actual, target)
+	case "not_contains":
+		return !strings.Contains(actual, target)
+	case "starts_with", "startswith":
+		return strings.HasPrefix(actual, target)
+	case "ends_with", "endswith":
+		return strings.HasSuffix(actual, target)
+	case "regex":
+		re, err := regexp.Compile(target)
+		return err == nil && re.MatchString(actual)
+	case "in", "not_in":
+		found := false
+		if list, ok := c.Value.([]any); ok {
+			for _, v := range list {
+				found = found || fmt.Sprint(v) == actual
+			}
+		} else {
+			for _, v := range strings.Split(target, ",") {
+				found = found || strings.TrimSpace(v) == actual
+			}
+		}
+		return found == (op == "in")
+	}
+
+	cmp, ok := 0, false
+	if version, isVersion := strings.CutPrefix(op, "semver_"); isVersion {
+		op = version
+		cmp, ok = compareVersions(actual, target)
+	} else {
+		a, err1 := strconv.ParseFloat(strings.TrimSpace(actual), 64)
+		b, err2 := strconv.ParseFloat(strings.TrimSpace(target), 64)
+		ok = err1 == nil && err2 == nil
+		if a < b {
+			cmp = -1
+		} else if a > b {
+			cmp = 1
+		}
+	}
+	if !ok {
+		return false
+	}
+	switch op {
+	case "gt":
+		return cmp > 0
+	case "gte":
+		return cmp >= 0
+	case "lt":
+		return cmp < 0
+	case "lte":
+		return cmp <= 0
+	case "eq":
+		return cmp == 0
+	}
+	return false
+}
+
+func flagTruthy(v any) bool {
+	switch strings.ToLower(strings.TrimSpace(fmt.Sprint(v))) {
+	case "true", "1", "yes":
+		return true
+	case "<nil>", "", "false", "0", "no":
+		return false
+	}
+	_, isText := v.(string)
+	return !isText
+}
+
+func compareVersions(a, b string) (int, bool) {
+	parse := func(s string) (out [3]int, ok bool) {
+		s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+		if i := strings.IndexAny(s, "-+"); i >= 0 {
+			s = s[:i]
+		}
+		parts := strings.Split(s, ".")
+		if len(parts) > 3 {
+			return out, false
+		}
+		for i, p := range parts {
+			n, err := strconv.Atoi(p)
+			if err != nil || n < 0 {
+				return out, false
+			}
+			out[i] = n
+		}
+		return out, true
+	}
+	x, ok1 := parse(a)
+	y, ok2 := parse(b)
+	for i := range x {
+		if x[i] != y[i] {
+			if x[i] < y[i] {
+				return -1, ok1 && ok2
+			}
+			return 1, ok1 && ok2
+		}
+	}
+	return 0, ok1 && ok2
 }
 
 func variantValue(f flagDef, key string) any {
@@ -216,8 +607,8 @@ func variantValue(f flagDef, key string) any {
 	return key
 }
 
-func (c *Client) recordExposure(distinctID, flagKey, variant string, ver int) {
-	k := distinctID + "|" + flagKey + "|" + variant
+func (c *Client) recordExposure(distinctID, flagKey string, res flagResult) {
+	k := distinctID + "|" + flagKey + "|" + res.variant + "|" + res.reason
 	c.mu.Lock()
 	if _, seen := c.exposed[k]; seen {
 		c.mu.Unlock()
@@ -229,7 +620,7 @@ func (c *Client) recordExposure(distinctID, flagKey, variant string, ver int) {
 	c.exposed[k] = struct{}{}
 	c.mu.Unlock()
 	c.Capture(distinctID, "$feature_flag_called", map[string]any{
-		"$feature_flag": flagKey, "$feature_flag_response": variant, "$feature_flag_version": ver,
+		"$feature_flag": flagKey, "$feature_flag_response": res.variant, "$feature_flag_version": res.version, "$feature_flag_reason": res.reason,
 	})
 }
 
@@ -263,6 +654,7 @@ func (c *Client) SyncDefinitions(ctx context.Context) error {
 	}
 	c.mu.Lock()
 	c.flags = m
+	c.bundle = bundle
 	c.etag = resp.Header.Get("ETag")
 	etagOut := c.etag
 	c.mu.Unlock()
@@ -295,6 +687,7 @@ func (c *Client) loadSnapshot() {
 	c.mu.Lock()
 	if len(c.flags) == 0 {
 		c.flags = m
+		c.bundle = snap.Bundle
 		c.etag = snap.ETag
 	}
 	c.mu.Unlock()

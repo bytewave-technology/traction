@@ -1,5 +1,5 @@
 {
-  "name": "traction",
+  "name": "@traction/node",
   "version": "1.0.0",
   "description": "Official zero-dependency TypeScript/JavaScript server-side SDK for Traction Product Analytics and Feature Flags.",
   "license": "MIT",
@@ -47,7 +47,7 @@
   "scripts": {
     "build": "tsup src/index.ts --format esm,cjs --dts --clean --sourcemap",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test test/client.test.mjs",
+    "test": "npm run build && node --test test/*.test.mjs",
     "prepublishOnly": "npm run typecheck && npm test"
   },
   "devDependencies": {

@@ -10,7 +10,7 @@ else
   RM_RF := rm -rf
 endif
 
-.PHONY: all build build-web build-go dev-backend dev-frontend test clean docker
+.PHONY: all build build-web build-go demo dev-backend dev-frontend test clean docker
 
 all: build
 
@@ -24,7 +24,10 @@ build-go:
 build: build-web build-go
 
 test:
-	$(SET_CGO) go test -v ./...
+	$(SET_CGO) go test ./...
+
+demo:
+	go run ./cmd/traction demo
 
 dev-backend:
 	go run ./cmd/traction

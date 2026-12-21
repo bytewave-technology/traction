@@ -187,8 +187,8 @@ func (s *Server) handleCreateCohort(w http.ResponseWriter, r *http.Request) {
 		handleStoreErr(w, err)
 		return
 	}
-	if members, err := s.bundle.Identity.EvaluateCohortMembers(r.Context(), projectID, c.Definition); err == nil {
-		c.MemberCount = int64(len(members))
+	if people, err := s.bundle.Identity.CountCohort(r.Context(), projectID, c.Definition); err == nil {
+		c.MemberCount = people
 	}
 	s.ingestH.InvalidateCohorts(projectID)
 	s.streamHub.PublishAll("cohort_updated")

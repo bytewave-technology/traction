@@ -1,205 +1,155 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Play, Plus, X } from 'lucide-react';
-import {
-  api,
-  type ChartDisplay,
-  type Cohort,
-  type GroupType,
-  type PropertyFilter,
-  type TrendMath,
-  type TrendSeries,
-  type TrendsReport,
-  type TrendsRequest,
-} from '@/lib/api';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Switch } from '@/components/ui/switch';
+import { Plus, X } from 'lucide-react';
+import { api, type ChartDisplay, type TrendMath, type TrendSeries } from '@/lib/api';
+import { useProjectQuery } from '@/lib/query';
+import { plural } from '@/lib/utils';
+import { useApp } from '@/context/AppContext';
 import { Card } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Field, Input, Select } from '@/components/ui/input';
+import { Segmented } from '@/components/ui/page';
+import { activeFilters, DEFAULTS, eventLabel, trendsRequest, useInsightConfig, type TrendsConfig } from './config';
+import { breakdownLabel, BreakdownPicker, capital, EventPicker, Options, PickOrType, Toggle, useGroupTypes, usePropertyNames } from './fields';
+import { InsightResult } from './InsightResult';
 import { TrendView } from './InsightView';
-import { SaveInsight } from './SaveInsight';
 import { PropertyFiltersEditor } from './PropertyFiltersEditor';
 
-const BREAKDOWN_HINTS = ['$pathname', '$browser', '$os', '$device_type', 'country', 'utm_source', '$referrer', 'person:email'];
-
-const select = 'h-8 rounded border border-border bg-surface px-2 text-xs';
-
+const MAX_SERIES = 10;
 const letter = (i: number) => String.fromCharCode(65 + i);
+const PROPERTY_MATH: TrendMath[] = ['sum', 'avg', 'min', 'max'];
 
-/** Encodes a series' math, with the group type for unique groups. */
-function mathValue(s: TrendSeries) {
-  return s.math === 'unique_groups' ? `unique_groups:${s.math_group_type ?? ''}` : s.math;
+const MATH_NAMES: Record<string, string> = {
+  total: 'Times it happened', unique_users: 'People', unique_sessions: 'Visits',
+  sum: 'Sum of a property', avg: 'Average of a property', min: 'Lowest of a property', max: 'Highest of a property',
+};
+
+function title(c: TrendsConfig) {
+  const names = [...new Set(c.series.filter((s) => s.event).map((s) => s.name || eventLabel(s.event)))].join(' and ') || 'Trend';
+  return c.breakdown ? `${names} by ${breakdownLabel(c.breakdown).toLowerCase()}` : names;
 }
 
-export function TrendBuilder({ projectId, range }: { projectId: string; range: string }) {
-  const [series, setSeries] = useState<TrendSeries[]>([{ event: '$pageview', math: 'unique_users' }]);
-  const [formula, setFormula] = useState('');
-  const [breakdown, setBreakdown] = useState('');
-  const [interval, setInterval] = useState<TrendsRequest['interval']>('day');
-  const [display, setDisplay] = useState<ChartDisplay>('line');
-  const [testAccounts, setTestAccounts] = useState(true);
-  const [compare, setCompare] = useState(false);
-  const [filters, setFilters] = useState<PropertyFilter[]>([]);
-  const [cohorts, setCohorts] = useState<Cohort[]>([]);
-  const [groupTypes, setGroupTypes] = useState<GroupType[]>([]);
-  const [eventNames, setEventNames] = useState<string[]>([]);
-  const [report, setReport] = useState<TrendsReport | null>(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+export function TrendBuilder() {
+  const { range } = useApp();
+  const { config, settled, update } = useInsightConfig(DEFAULTS.trends);
+  const groupTypes = useGroupTypes();
+  const properties = usePropertyNames().event.map((p) => ({ value: p, label: p }));
 
-  useEffect(() => {
-    api.listGroupTypes(projectId).then((r) => setGroupTypes(r.group_types || [])).catch(() => {});
-    api.listCohorts(projectId).then((r) => setCohorts(r.cohorts || [])).catch(() => {});
-    api.listEventNames(projectId, '90d').then((r) => setEventNames(r.event_names || [])).catch(() => {});
-  }, [projectId]);
+  const request = trendsRequest(settled, range);
+  // How it is drawn is not part of the question: changing it asks nothing.
+  const { display, ...question } = request;
+  const complete = request.series.length > 0 && request.series.every((s) => !PROPERTY_MATH.includes(s.math) || s.math_property?.trim());
+  const query = useProjectQuery(['insight', 'trends', question], (pid) => api.trends(pid, request), { enabled: complete });
 
-  useEffect(() => {
-    setInterval(range === '24h' ? 'hour' : range === '90d' ? 'week' : 'day');
-  }, [range]);
-
-  const activeFilters = filters.filter((f) => (f.source === 'cohort' ? String(f.value ?? '').trim() : f.property.trim()));
-
-  const request = (): TrendsRequest => ({
-    range,
-    interval,
-    series: series.filter((s) => s.event.trim()),
-    formulas: formula.trim() ? [formula.trim()] : [],
-    breakdown: breakdown.trim() || undefined,
-    breakdown_limit: 8,
-    filters: activeFilters.length > 0 ? activeFilters : undefined,
-    filter_test_accounts: testAccounts,
-    compare_to_previous: compare,
-    display,
-  });
-
-  const run = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      setReport(await api.trends(projectId, request()));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Query failed');
-    } finally {
-      setLoading(false);
-    }
-  }, [projectId, series, formula, breakdown, interval, filters, testAccounts, compare, range]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    run();
-  }, [range, interval, testAccounts, compare]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const update = (i: number, patch: Partial<TrendSeries>) =>
-    setSeries((prev) => prev.map((s, idx) => (idx === i ? { ...s, ...patch } : s)));
-
-  const setMath = (i: number, value: string) => {
-    if (value.startsWith('unique_groups:')) {
-      update(i, { math: 'unique_groups', math_group_type: value.slice('unique_groups:'.length) });
-    } else {
-      update(i, { math: value as TrendMath, math_group_type: undefined });
-    }
-  };
-
-  const title = series.map((s) => s.event).join(' vs ');
+  const setSeries = (at: number, patch: Partial<TrendSeries>) =>
+    update({ series: config.series.map((s, i) => (i === at ? { ...s, ...patch } : s)) });
 
   return (
-    <Card className="space-y-4 p-4">
-      <datalist id="trend-events">
-        {eventNames.map((n) => (
-          <option key={n} value={n} />
-        ))}
-      </datalist>
-      <datalist id="trend-breakdowns">
-        {[...BREAKDOWN_HINTS, ...groupTypes.map((g) => `group:${g.group_type}:name`)].map((n) => (
-          <option key={n} value={n} />
-        ))}
-      </datalist>
-
-      <div className="space-y-2">
-        {series.map((s, i) => (
-          <div key={i} className="flex flex-wrap items-center gap-2">
-            <span className="flex h-6 w-6 items-center justify-center rounded bg-surface-elevated font-mono text-[11px] text-muted">{letter(i)}</span>
-            <Input
-              value={s.event}
-              list="trend-events"
-              onChange={(e) => update(i, { event: e.target.value })}
-              placeholder="event name"
-              className="h-8 w-52 font-mono"
+    <>
+      <Card className="space-y-4 p-4 sm:p-5">
+        <div className="space-y-2">
+          {config.series.map((s, i) => (
+            <div key={i} className="flex items-start gap-2">
+              {(config.series.length > 1 || config.formulas.length > 0) && (
+                <span className="mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-secondary text-xs font-medium">{letter(i)}</span>
+              )}
+              <div className="grid min-w-0 flex-1 gap-2 sm:flex">
+                <EventPicker label={`Event ${letter(i)}`} value={s.event} onChange={(event) => setSeries(i, { event, name: undefined })} className="sm:w-64" />
+                <Select
+                  aria-label={`What to count of event ${letter(i)}`}
+                  className="sm:w-52"
+                  value={s.math === 'unique_groups' ? `unique_groups:${s.math_group_type ?? ''}` : s.math}
+                  onChange={(e) => {
+                    const [math, group] = e.target.value.split(':');
+                    setSeries(i, { math: math as TrendMath, math_group_type: group });
+                  }}
+                >
+                  {['total', 'unique_users', 'unique_sessions'].map((m) => <option key={m} value={m}>{MATH_NAMES[m]}</option>)}
+                  {groupTypes.map((g) => <option key={g.group_type} value={`unique_groups:${g.group_type}`}>{capital(g.group_type)}s</option>)}
+                  {PROPERTY_MATH.map((m) => <option key={m} value={m}>{MATH_NAMES[m]}</option>)}
+                </Select>
+                {PROPERTY_MATH.includes(s.math) && (
+                  <PickOrType
+                    label={`Property of event ${letter(i)}`}
+                    value={s.math_property ?? ''}
+                    onChange={(math_property) => setSeries(i, { math_property })}
+                    groups={[{ options: properties }]}
+                    placeholder="Choose a property…"
+                    other="Type a property…"
+                    className="sm:w-52"
+                  />
+                )}
+              </div>
+              {config.series.length > 1 && (
+                <Button variant="ghost" size="icon" className="mt-0.5" title={`Remove event ${letter(i)}`} onClick={() => update({ series: config.series.filter((_, x) => x !== i) })}>
+                  <X className="h-4 w-4" />
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+          {config.series.length < MAX_SERIES ? (
+            <Button variant="secondary" onClick={() => update({ series: [...config.series, { event: '', math: 'total' }] })}>
+              <Plus className="h-4 w-4" /> Compare another event
+            </Button>
+          ) : (
+            <span />
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-sm">
+              <span className="shrink-0 text-muted">Split by</span>
+              <BreakdownPicker value={config.breakdown} onChange={(breakdown) => update({ breakdown })} className="w-44" />
+            </label>
+            <Segmented<ChartDisplay>
+              label="Show as"
+              value={config.display}
+              onChange={(d) => update({ display: d })}
+              options={[{ value: 'line', label: 'Line' }, { value: 'bar', label: 'Bars' }, { value: 'number', label: 'Number' }, { value: 'table', label: 'Table' }]}
             />
-            <select value={mathValue(s)} onChange={(e) => setMath(i, e.target.value)} className={select}>
-              <option value="total">Total events</option>
-              <option value="unique_users">Unique people</option>
-              {groupTypes.map((g) => (
-                <option key={g.group_type} value={`unique_groups:${g.group_type}`}>
-                  Unique {g.group_type}s
-                </option>
-              ))}
-              <option value="unique_sessions">Unique sessions</option>
-              <option value="sum">Sum of property</option>
-              <option value="avg">Average of property</option>
-              <option value="min">Minimum of property</option>
-              <option value="max">Maximum of property</option>
-            </select>
-            {['sum', 'avg', 'min', 'max'].includes(s.math) && (
-              <Input
-                value={s.math_property ?? ''}
-                onChange={(e) => update(i, { math_property: e.target.value })}
-                placeholder="property"
-                className="h-8 w-36 font-mono"
-              />
-            )}
-            {series.length > 1 && (
-              <button type="button" onClick={() => setSeries((prev) => prev.filter((_, idx) => idx !== i))} className="text-muted hover:text-foreground" aria-label={`Remove series ${letter(i)}`}>
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
           </div>
-        ))}
-        {series.length < 10 && (
-          <Button variant="ghost" size="sm" onClick={() => setSeries((prev) => [...prev, { event: '', math: 'total' }])}>
-            <Plus className="h-3.5 w-3.5" /> Add series
-          </Button>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Input value={formula} onChange={(e) => setFormula(e.target.value)} placeholder="Formula, e.g. B / A * 100" className="h-8 w-48 font-mono" />
-        <Input value={breakdown} list="trend-breakdowns" onChange={(e) => setBreakdown(e.target.value)} placeholder="Breakdown by…" className="h-8 w-48 font-mono" />
-        <select value={interval} onChange={(e) => setInterval(e.target.value as TrendsRequest['interval'])} className={select}>
-          <option value="hour">Hourly</option>
-          <option value="day">Daily</option>
-          <option value="week">Weekly</option>
-          <option value="month">Monthly</option>
-        </select>
-        <select value={display} onChange={(e) => setDisplay(e.target.value as ChartDisplay)} className={select}>
-          <option value="line">Line</option>
-          <option value="bar">Bars</option>
-          <option value="number">Number</option>
-          <option value="table">Table</option>
-        </select>
-        <label className="flex items-center gap-1.5 text-xs text-muted">
-          <Switch checked={testAccounts} onCheckedChange={setTestAccounts} /> Hide test accounts
-        </label>
-        <label className="flex items-center gap-1.5 text-xs text-muted">
-          <Switch checked={compare} onCheckedChange={setCompare} /> Compare to previous
-        </label>
-        <Button size="sm" onClick={run} disabled={loading}>
-          <Play className="h-3.5 w-3.5" /> Run
-        </Button>
-      </div>
-
-      <PropertyFiltersEditor
-        filters={filters}
-        onChange={setFilters}
-        cohorts={cohorts}
-        groupTypes={groupTypes}
-        label="Global filters"
-      />
-
-      {error && <p className="font-mono text-xs text-negative">{error}</p>}
-      {report && <TrendView key={display} report={report} display={display} height={300} />}
-
-      <div className="flex justify-end">
-        <SaveInsight projectId={projectId} kind="trends" config={request() as unknown as Record<string, unknown>} defaultName={title || 'Trend'} />
-      </div>
-    </Card>
+        </div>
+        <Options
+          summary={[
+            config.interval && `by ${config.interval}`,
+            config.compare_to_previous && 'compared with the period before',
+            config.formulas[0] && `formula ${config.formulas[0]}`,
+            activeFilters(config.filters).length > 0 && plural(activeFilters(config.filters).length, 'filter'),
+            config.filter_test_accounts && 'test accounts hidden',
+          ]}
+        >
+          <PropertyFiltersEditor filters={config.filters} onChange={(filters) => update({ filters })} />
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <Field label="One point for each">
+              <Select value={config.interval} onChange={(e) => update({ interval: e.target.value as TrendsConfig['interval'] })}>
+                <option value="">Automatic</option>
+                <option value="hour">Hour</option>
+                <option value="day">Day</option>
+                <option value="week">Week</option>
+                <option value="month">Month</option>
+              </Select>
+            </Field>
+            <Field label="Formula" hint="Uses the letters of the events, as in B / A * 100">
+              <Input
+                value={config.formulas[0] ?? ''}
+                placeholder="B / A * 100"
+                onChange={(e) => update({ formulas: e.target.value ? [e.target.value, ...config.formulas.slice(1)] : config.formulas.slice(1) })}
+              />
+            </Field>
+          </div>
+          <div className="flex flex-wrap gap-x-6 gap-y-3">
+            <Toggle label="Compare with the period before" checked={config.compare_to_previous} onChange={(v) => update({ compare_to_previous: v })} />
+            <Toggle label="Hide test accounts" checked={config.filter_test_accounts} onChange={(v) => update({ filter_test_accounts: v })} />
+          </div>
+        </Options>
+      </Card>
+      <InsightResult
+        kind="trends"
+        title={title(settled)}
+        query={query}
+        config={{ ...request }}
+        hint={complete ? undefined : request.series.length ? 'Choose the property to calculate with.' : 'Choose an event to see its trend.'}
+      >
+        {(report) => <TrendView report={report} display={display} height={300} />}
+      </InsightResult>
+    </>
   );
 }

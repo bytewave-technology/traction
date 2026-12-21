@@ -37,6 +37,8 @@ export interface Project {
   secret_api_key: string;
   replay_enabled: boolean;
   allowed_domains: string;
+  /** Filled with sample data; it takes no events. */
+  is_demo?: boolean;
   created_at: string;
 }
 
@@ -69,7 +71,13 @@ export interface WebKPIs {
   visitors_delta_pct: number;
   pageviews_delta_pct: number;
   bounce_rate_delta_pct: number;
+  avg_session_delta_pct: number;
+  /** False when the previous period is empty, so the deltas mean nothing. */
+  has_previous: boolean;
 }
+
+/** The breakdowns of web analytics, which are also what it filters on. */
+export type WebField = 'page' | 'referrer' | 'utm_source' | 'device' | 'browser' | 'os' | 'country' | 'event';
 
 export interface TimeBucket {
   timestamp: string;
@@ -95,6 +103,10 @@ export interface WebAnalyticsReport {
   browsers: BreakdownItem[];
   os: BreakdownItem[];
   countries: BreakdownItem[];
+  top_events: BreakdownItem[];
+  /** The buckets of the period before, one for each of timeseries. */
+  previous: TimeBucket[];
+  live_visitors: number;
 }
 
 export interface FunnelStepResult {
@@ -387,7 +399,7 @@ export interface VariantComparison {
 
 export interface ExperimentResultsResponse {
   experiment: Experiment;
-  health: { total_users: number; multiple_exposed: number; counts_by_variant: Record<string, number>; breakdown_options: string[] };
+  health: { total_users: number; multiple_exposed: number; counts_by_variant: Record<string, number>; exposures_by_day: Record<string, Record<string, number>>; breakdown_options: string[] };
   srm: { observed: number[]; expected: number[]; chi_squared: number; p_value: number; mismatch: boolean };
   elapsed_days: number;
   peeking_warning?: string;
@@ -491,6 +503,8 @@ export interface Webhook {
   format: 'json' | 'slack' | 'discord';
   events: string[];
   enabled: boolean;
+  /** Signs the JSON format. Sent when creating one. */
+  secret?: string;
   last_status: number;
   last_error?: string;
   last_fired_at?: string;
@@ -587,6 +601,7 @@ export interface Dashboard {
   description: string;
   pinned: boolean;
   insights?: Insight[];
+  created_at: string;
 }
 
 export interface PathCleaningRule {
@@ -609,7 +624,7 @@ export interface ProjectSettings {
   path_cleaning_rules: PathCleaningRule[];
 }
 
-class ApiError extends Error {
+export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -695,6 +710,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  createDemoProject: (orgId: string) =>
+    request<{ project: Project }>(`/api/orgs/${orgId}/demo-project`, { method: 'POST' }),
   updateProject: (
     projectId: string,
     payload: { name?: string; replay_enabled?: boolean; allowed_domains?: string }
@@ -713,8 +730,11 @@ export const api = {
     }),
 
   // Analytics
-  webAnalytics: (projectId: string, range: string) =>
-    request<WebAnalyticsReport>(`/api/projects/${projectId}/analytics/web?range=${range}`),
+  webAnalytics: (projectId: string, range: string, filters: { field: WebField; value: string }[] = []) => {
+    const qs = new URLSearchParams({ range });
+    for (const f of filters) qs.append('filter', `${f.field}:${f.value}`);
+    return request<WebAnalyticsReport>(`/api/projects/${projectId}/analytics/web?${qs}`);
+  },
   listEvents: (
     projectId: string,
     params: { range: string; event_name?: string; distinct_id?: string; search?: string; limit?: number; offset?: number }
@@ -780,8 +800,8 @@ export const api = {
   },
 
   // Replays
-  listReplays: (projectId: string, range = '30d') =>
-    request<{ replays: ReplayItem[] }>(`/api/projects/${projectId}/replays?range=${range}`),
+  listReplays: (projectId: string, range = '30d', limit = 100) =>
+    request<{ replays: ReplayItem[] }>(`/api/projects/${projectId}/replays?range=${range}&limit=${limit}`),
   getReplay: (projectId: string, replayId: string) =>
     request<{ replay: ReplayItem; events: unknown[] }>(
       `/api/projects/${projectId}/replays/${replayId}`
@@ -845,6 +865,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ from_env_id, to_env_id }),
     }),
+  archiveFlag: (pid: string, fid: string, archived: boolean) =>
+    request<{ ok: boolean }>(`/api/projects/${pid}/flags/${fid}/archive`, { method: 'POST', body: JSON.stringify({ archived }) }),
   deleteFlag: (pid: string, fid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/flags/${fid}`, { method: 'DELETE' }),
   listFlagRevisions: (pid: string, fid: string, envId: string) =>
     request<{ revisions: FlagRevision[] }>(`/api/projects/${pid}/flags/${fid}/environments/${envId}/revisions`),
@@ -867,6 +889,7 @@ export const api = {
   listNamespaces: (pid: string) => request<{ namespaces: Namespace[] }>(`/api/projects/${pid}/namespaces`),
   createNamespace: (pid: string, payload: { key: string; name: string; description?: string }) =>
     request<{ namespace: Namespace }>(`/api/projects/${pid}/namespaces`, { method: 'POST', body: JSON.stringify(payload) }),
+  deleteNamespace: (pid: string, nid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/namespaces/${nid}`, { method: 'DELETE' }),
   listMetrics: (pid: string) => request<{ metrics: Metric[] }>(`/api/projects/${pid}/metrics`),
   createMetric: (pid: string, payload: Partial<Metric>) =>
     request<{ metric: Metric }>(`/api/projects/${pid}/metrics`, { method: 'POST', body: JSON.stringify(payload) }),
@@ -888,8 +911,10 @@ export const api = {
   deleteExperiment: (pid: string, eid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/experiments/${eid}`, { method: 'DELETE' }),
 
   // Identity
-  listPersons: (pid: string, search = '') =>
-    request<{ persons: Person[]; total: number }>(`/api/projects/${pid}/persons?search=${encodeURIComponent(search)}`),
+  listPersons: (pid: string, search = '', page: { limit?: number; offset?: number } = {}) =>
+    request<{ persons: Person[]; total: number }>(
+      `/api/projects/${pid}/persons?search=${encodeURIComponent(search)}&limit=${page.limit ?? 50}&offset=${page.offset ?? 0}`
+    ),
   getPerson: (pid: string, personId: string) =>
     request<{ person: Person; events: { id: string; event_name: string; pathname: string; timestamp: string }[]; flags: Record<string, EvalTraceResult> }>(
       `/api/projects/${pid}/persons/${personId}`
@@ -928,6 +953,7 @@ export const api = {
     request<{ dashboard: Dashboard }>(`/api/projects/${pid}/dashboards/${did}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteDashboard: (pid: string, did: string) =>
     request<{ ok: boolean }>(`/api/projects/${pid}/dashboards/${did}`, { method: 'DELETE' }),
+  listInsights: (pid: string) => request<{ insights: Insight[] }>(`/api/projects/${pid}/insights`),
   createInsight: (pid: string, payload: Pick<Insight, 'name' | 'kind' | 'query_config'> & Partial<Pick<Insight, 'dashboard_id' | 'description' | 'col_span'>>) =>
     request<{ insight: Insight }>(`/api/projects/${pid}/insights`, { method: 'POST', body: JSON.stringify(payload) }),
   updateInsight: (pid: string, iid: string, payload: Partial<Omit<Insight, 'id'>>) =>
@@ -975,9 +1001,9 @@ export const api = {
   updateSurvey: (pid: string, sid: string, payload: Partial<Survey>) =>
     request<{ survey: Survey }>(`/api/projects/${pid}/surveys/${sid}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteSurvey: (pid: string, sid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/surveys/${sid}`, { method: 'DELETE' }),
-  listSurveyResponses: (pid: string, sid: string) =>
+  listSurveyResponses: (pid: string, sid: string, limit = 200) =>
     request<{ responses: { id: string; distinct_id: string; answers: Record<string, unknown>; active_flags: Record<string, unknown>; url: string; created_at: string }[] }>(
-      `/api/projects/${pid}/surveys/${sid}/responses`
+      `/api/projects/${pid}/surveys/${sid}/responses?limit=${limit}`
     ),
   listWebhooks: (pid: string) => request<{ webhooks: Webhook[] }>(`/api/projects/${pid}/webhooks`),
   createWebhook: (pid: string, payload: Partial<Webhook>) =>

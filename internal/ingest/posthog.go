@@ -246,6 +246,7 @@ func (h *Handler) HandlePostHogFlags(w http.ResponseWriter, r *http.Request) {
 			"key":      k,
 			"enabled":  rv.Enabled,
 			"variant":  nilIfEmpty(rv.Variant),
+			"reason":   map[string]any{"code": rv.Reason, "description": rv.Reason},
 			"metadata": map[string]any{"version": rv.Version, "payload": rv.Payload},
 		}
 	}
@@ -272,9 +273,15 @@ func (h *Handler) evaluateFlags(r *http.Request, akc *store.APIKeyContext, disti
 		return nil
 	}
 	merged := map[string]any{}
-	if p, err := h.identity.GetPersonByDistinctID(r.Context(), akc.Project.ID, distinctID); err == nil {
-		for k, v := range p.Properties {
-			merged[k] = v
+	// A cookieless visitor is only an address and a browser. Someone who signed
+	// in from there may be who that ID leads to, but whoever asks now, signed
+	// out or on the same network, must not get that person's flags.
+	cookieless := distinctID == CookielessDistinctID(akc.Project.ID, auth.ClientIP(r), r.UserAgent(), time.Now().UTC())
+	if !cookieless {
+		if p, err := h.identity.GetPersonByDistinctID(r.Context(), akc.Project.ID, distinctID); err == nil {
+			for k, v := range p.Properties {
+				merged[k] = v
+			}
 		}
 	}
 	for k, v := range props {

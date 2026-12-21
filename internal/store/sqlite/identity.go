@@ -469,8 +469,8 @@ func (s *SQLiteStore) ListCohorts(ctx context.Context, projectID string) ([]stor
 	}
 
 	for i := range list {
-		if members, err := s.EvaluateCohortMembers(ctx, projectID, list[i].Definition); err == nil {
-			list[i].MemberCount = int64(len(members))
+		if _, people, err := s.cohortMembers(ctx, projectID, list[i].Definition); err == nil {
+			list[i].MemberCount = people
 		}
 	}
 	return list, nil
@@ -507,8 +507,19 @@ func (s *SQLiteStore) DeleteCohort(ctx context.Context, projectID, cohortID stri
 
 // EvaluateCohortMembers returns the set of distinct_ids (and person_ids) belonging to a cohort.
 func (s *SQLiteStore) EvaluateCohortMembers(ctx context.Context, projectID string, def store.CohortDefinition) (map[string]bool, error) {
+	ids, _, err := s.cohortMembers(ctx, projectID, def)
+	return ids, err
+}
+
+// CountCohort says how many people a cohort has, however many IDs each one has.
+func (s *SQLiteStore) CountCohort(ctx context.Context, projectID string, def store.CohortDefinition) (int64, error) {
+	_, people, err := s.cohortMembers(ctx, projectID, def)
+	return people, err
+}
+
+func (s *SQLiteStore) cohortMembers(ctx context.Context, projectID string, def store.CohortDefinition) (map[string]bool, int64, error) {
 	if len(def.Conditions) == 0 {
-		return map[string]bool{}, nil
+		return map[string]bool{}, 0, nil
 	}
 
 	// Load persons and their distinct IDs.
@@ -571,6 +582,7 @@ func (s *SQLiteStore) EvaluateCohortMembers(ctx context.Context, projectID strin
 
 	isAny := strings.EqualFold(def.Match, "any")
 	members := map[string]bool{}
+	var people int64
 	for pid, pr := range persons {
 		matched := !isAny
 		for i, cond := range def.Conditions {
@@ -595,13 +607,14 @@ func (s *SQLiteStore) EvaluateCohortMembers(ctx context.Context, projectID strin
 			}
 		}
 		if matched {
+			people++
 			members[pid] = true
 			for _, d := range pr.distinct {
 				members[d] = true
 			}
 		}
 	}
-	return members, nil
+	return members, people, nil
 }
 
 // --- Project Settings ---

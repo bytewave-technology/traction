@@ -25,7 +25,7 @@ func (m *mockEventStore) InsertEventsBatch(ctx context.Context, events []store.E
 	return nil
 }
 
-func (m *mockEventStore) QueryWebAnalytics(ctx context.Context, projectID string, start, end time.Time) (*store.WebAnalyticsReport, error) {
+func (m *mockEventStore) QueryWebAnalytics(ctx context.Context, q store.WebQuery) (*store.WebAnalyticsReport, error) {
 	return nil, nil
 }
 func (m *mockEventStore) QueryEvents(ctx context.Context, q store.EventQuery) (*store.EventListResult, error) {

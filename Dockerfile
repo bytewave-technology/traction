@@ -4,6 +4,7 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json* ./
 RUN npm install --legacy-peer-deps
 COPY web/ ./
+COPY sdk/ ../sdk/
 RUN npm run build
 
 # Stage 2: Build static pure-Go binary (CGO_ENABLED=0) with embedded frontend & SDK
@@ -26,7 +27,7 @@ RUN apk add --no-cache ca-certificates tzdata su-exec && \
 WORKDIR /app
 COPY --from=go-builder /out/traction /usr/local/bin/traction
 
-RUN printf '#!/bin/sh\nset -e\nmkdir -p /data/replays\nchown -R traction:traction /data\nexec su-exec traction /usr/local/bin/traction\n' > /usr/local/bin/entrypoint.sh && \
+RUN printf '#!/bin/sh\nset -e\nmkdir -p /data/replays\nchown -R traction:traction /data\nexec su-exec traction /usr/local/bin/traction "$@"\n' > /usr/local/bin/entrypoint.sh && \
     chmod +x /usr/local/bin/entrypoint.sh
 
 ENV PORT=8080 \

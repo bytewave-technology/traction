@@ -73,6 +73,7 @@ func (h *Handler) HandleFlags(w http.ResponseWriter, r *http.Request) {
 			"payload": rv.Payload,
 			"version": rv.Version,
 			"type":    rv.FlagType,
+			"reason":  rv.Reason,
 		}
 	}
 

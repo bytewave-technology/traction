@@ -145,6 +145,7 @@ type Project struct {
 	SecretAPIKey   string    `json:"secret_api_key"`
 	ReplayEnabled  bool      `json:"replay_enabled"`
 	AllowedDomains string    `json:"allowed_domains"`
+	IsDemo         bool      `json:"is_demo"` // filled with sample data; takes no events
 	CreatedAt      time.Time `json:"created_at"`
 }
 
@@ -211,15 +212,18 @@ type ManagedProxy struct {
 // --- Analytics Read Models ---
 
 type WebAnalyticsReport struct {
-	KPIs       WebKPIs         `json:"kpis"`
-	Timeseries []TimeBucket    `json:"timeseries"`
-	TopPages   []BreakdownItem `json:"top_pages"`
-	Referrers  []BreakdownItem `json:"referrers"`
-	UTMSources []BreakdownItem `json:"utm_sources"`
-	Devices    []BreakdownItem `json:"devices"`
-	Browsers   []BreakdownItem `json:"browsers"`
-	OS         []BreakdownItem `json:"os"`
-	Countries  []BreakdownItem `json:"countries"`
+	KPIs         WebKPIs         `json:"kpis"`
+	Timeseries   []TimeBucket    `json:"timeseries"`
+	TopPages     []BreakdownItem `json:"top_pages"`
+	Referrers    []BreakdownItem `json:"referrers"`
+	UTMSources   []BreakdownItem `json:"utm_sources"`
+	Devices      []BreakdownItem `json:"devices"`
+	Browsers     []BreakdownItem `json:"browsers"`
+	OS           []BreakdownItem `json:"os"`
+	Countries    []BreakdownItem `json:"countries"`
+	TopEvents    []BreakdownItem `json:"top_events"`
+	Previous     []TimeBucket    `json:"previous"`
+	LiveVisitors int64           `json:"live_visitors"`
 }
 
 type WebKPIs struct {
@@ -231,6 +235,25 @@ type WebKPIs struct {
 	VisitorsDeltaPct   float64 `json:"visitors_delta_pct"`
 	PageviewsDeltaPct  float64 `json:"pageviews_delta_pct"`
 	BounceRateDeltaPct float64 `json:"bounce_rate_delta_pct"`
+	AvgSessionDeltaPct float64 `json:"avg_session_delta_pct"`
+	// HasPrevious is false when the previous period has no events, and so the
+	// deltas compare with nothing.
+	HasPrevious bool `json:"has_previous"`
+}
+
+// WebQuery asks for the web analytics of a period. Every filter must match.
+type WebQuery struct {
+	ProjectID string
+	Start     time.Time
+	End       time.Time
+	Filters   []WebFilter
+}
+
+// WebFilter keeps the events with one value of a breakdown: page, referrer,
+// utm_source, device, browser, os, country or event.
+type WebFilter struct {
+	Field string
+	Value string
 }
 
 type TimeBucket struct {
@@ -339,7 +362,7 @@ type MetadataStore interface {
 
 type EventStore interface {
 	InsertEventsBatch(ctx context.Context, events []Event) error
-	QueryWebAnalytics(ctx context.Context, projectID string, start, end time.Time) (*WebAnalyticsReport, error)
+	QueryWebAnalytics(ctx context.Context, q WebQuery) (*WebAnalyticsReport, error)
 	QueryEvents(ctx context.Context, q EventQuery) (*EventListResult, error)
 	ListEventNames(ctx context.Context, projectID string, start, end time.Time) ([]string, error)
 }

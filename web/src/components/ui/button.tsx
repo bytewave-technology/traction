@@ -4,29 +4,25 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-xs font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50',
+  'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-sm font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        default: 'bg-primary text-white hover:bg-primary-dark shadow-pill',
-        secondary:
-          'bg-secondary/80 text-foreground hover:bg-secondary border border-border/80',
-        outline:
-          'bg-transparent text-foreground border border-border hover:bg-surface-elevated hover:border-border-strong',
-        ghost: 'text-muted hover:text-foreground hover:bg-secondary/60',
-        destructive: 'bg-negative/12 text-negative border border-negative/25 hover:bg-negative/20',
+        default: 'bg-primary text-white hover:bg-primary-dark',
+        secondary: 'border border-border-strong bg-surface text-foreground hover:bg-surface-elevated',
+        outline: 'border border-border-strong bg-surface text-foreground hover:bg-surface-elevated',
+        ghost: 'text-muted hover:bg-secondary hover:text-foreground',
+        destructive: 'border border-negative/30 text-negative hover:bg-negative/10',
+        danger: 'bg-[#c92a2a] text-white hover:bg-[#ad2020]',
       },
       size: {
-        default: 'h-8 px-3 py-1.5',
-        sm: 'h-7 px-2.5 text-[11.5px]',
-        lg: 'h-9 px-4 text-sm',
-        icon: 'h-7 w-7',
+        default: 'h-9 px-3.5',
+        sm: 'h-8 px-3 text-xs',
+        lg: 'h-10 px-5',
+        icon: 'h-8 w-8',
       },
     },
-    defaultVariants: {
-      variant: 'default',
-      size: 'default',
-    },
+    defaultVariants: { variant: 'default', size: 'default' },
   }
 );
 
@@ -37,10 +33,16 @@ export interface ButtonProps
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, ...props }, ref) => {
+  ({ className, variant, size, asChild = false, type, ...props }, ref) => {
     const Comp = asChild ? Slot : 'button';
     return (
-      <Comp className={cn(buttonVariants({ variant, size, className }))} ref={ref} {...props} />
+      <Comp
+        className={cn(buttonVariants({ variant, size, className }))}
+        ref={ref}
+        type={asChild ? undefined : type}
+        aria-label={props['aria-label'] ?? (size === 'icon' ? props.title : undefined)}
+        {...props}
+      />
     );
   }
 );

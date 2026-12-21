@@ -157,7 +157,7 @@ func (s *SQLiteStore) AppendReplayEvents(ctx context.Context, projectID, session
 }
 
 func (s *SQLiteStore) ListReplays(ctx context.Context, projectID string, start, end time.Time, limit int) ([]store.Replay, error) {
-	if limit <= 0 || limit > 100 {
+	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx,

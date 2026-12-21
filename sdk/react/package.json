@@ -1,21 +1,27 @@
 {
   "name": "@traction/react",
   "version": "1.0.0",
-  "description": "Lightweight React & Next.js SDK for Traction Analytics, Feature Flags Pro, SSR Bootstrap & Experiments.",
+  "description": "Traction for React and Next.js: analytics, feature flags and experiments.",
   "type": "module",
-  "main": "./dist/index.cjs",
+  "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
     }
   },
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "build": "node ../../web/scripts/build-sdks.mjs"
   },
   "peerDependencies": {
     "react": ">=18.0.0"

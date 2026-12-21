@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -26,6 +28,22 @@ func main() {
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	demoMode := len(os.Args) > 1 && os.Args[1] == "demo"
+	if len(os.Args) > 1 && !demoMode {
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\nUsage:\n  traction        start the server\n  traction demo   start it with sample data, kept in a temporary folder\n", os.Args[1])
+		os.Exit(2)
+	}
+	if demoMode {
+		dir, err := os.MkdirTemp("", "traction-demo-")
+		if err != nil {
+			slog.Error("failed to create the demo folder", "err", err)
+			os.Exit(1)
+		}
+		defer os.RemoveAll(dir)
+		cfg.DBPath, cfg.ReplayDir, cfg.SelfHosted = filepath.Join(dir, "demo.db"), filepath.Join(dir, "replays"), true
+		// Sample data only, often opened without HTTPS, which production needs to sign in.
+		cfg.AppEnv = "development"
+	}
 	slog.Info("starting Traction",
 		"port", cfg.Port,
 		"mode", cfg.Mode,
@@ -59,6 +77,15 @@ func main() {
 
 	srv := server.New(cfg, bundle, flusher, evaluator, meter, billingSvc, webFS)
 	defer srv.Close()
+	openURL := "http://localhost:" + cfg.Port
+	if demoMode {
+		slog.Info("writing sample data")
+		if err := srv.EnableDemoLogin(context.Background()); err != nil {
+			slog.Error("failed to write the sample data", "err", err)
+			os.Exit(1)
+		}
+		openURL += "/demo"
+	}
 
 	// Lightweight daily retention pruning goroutine (self-hosted disk hygiene).
 	if cfg.RetentionDays > 0 && bundle.Observability != nil {
@@ -89,7 +116,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("Traction listening", "url", "http://localhost:"+cfg.Port)
+		slog.Info("Traction listening", "open", openURL)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

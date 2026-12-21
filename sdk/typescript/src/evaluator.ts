@@ -173,26 +173,28 @@ export function evaluateFlagLocal(
   for (const rule of cfg.rules || []) {
     if (matchRule(rule, distinctId, properties, groups, segments, cohortIds)) {
       if (rule.weights && Object.keys(rule.weights).length > 0) {
-        const vk = pickWeighted(rule.weights, bucket, offKey);
-        return applyVar(base, flag, vk, 'RULE_MATCH', vk !== offKey);
+        const vk = pickWeighted(rule.weights, bucket);
+        return applyVar(base, flag, vk ?? offKey, vk === undefined ? 'NOT_IN_ROLLOUT' : 'RULE_MATCH', vk !== undefined && vk !== offKey);
       }
       const rBps = rule.rollout_bps && rule.rollout_bps > 0 ? rule.rollout_bps : rule.variant_key ? 10000 : 0;
       if (rBps >= 10000 || bucket < rBps) {
         const vk = rule.variant_key || defKey;
         return applyVar(base, flag, vk, 'RULE_MATCH', vk !== offKey);
       }
-      return applyVar(base, flag, offKey, 'RULE_MATCH', false);
+      return applyVar(base, flag, offKey, rBps > 0 ? 'RULE_MATCH' : 'NOT_IN_ROLLOUT', false);
     }
   }
 
   if (cfg.default_weights && Object.keys(cfg.default_weights).length > 0) {
-    const vk = pickWeighted(cfg.default_weights, bucket, offKey);
-    return applyVar(base, flag, vk, 'DEFAULT_ROLLOUT', vk !== offKey);
+    const vk = pickWeighted(cfg.default_weights, bucket);
+    return applyVar(base, flag, vk ?? offKey, vk === undefined ? 'NOT_IN_ROLLOUT' : 'DEFAULT_ROLLOUT', vk !== undefined && vk !== offKey);
   }
   if (cfg.rollout_bps >= 10000 || (cfg.rollout_bps > 0 && bucket < cfg.rollout_bps)) {
-    return applyVar(base, flag, defKey, 'DEFAULT_ROLLOUT', true);
+    return applyVar(base, flag, defKey, 'DEFAULT_ROLLOUT', defKey !== offKey);
   }
-  return applyVar(base, flag, offKey, 'DEFAULT_ROLLOUT', false);
+  // Whoever drew the off variant is an experiment's control. Whoever took no
+  // part in the draw doesn't count in it.
+  return applyVar(base, flag, offKey, cfg.rollout_bps > 0 ? 'DEFAULT_ROLLOUT' : 'NOT_IN_ROLLOUT', false);
 }
 
 function applyVar(res: LocalEvalResult, f: FeatureFlagDef, variantKey: string, reason: string, enabled: boolean): LocalEvalResult {
@@ -208,11 +210,13 @@ function applyVar(res: LocalEvalResult, f: FeatureFlagDef, variantKey: string, r
     const b = variantKey === 'true' || variantKey === 'on';
     res.value = b;
     res.enabled = b;
+  } else {
+    res.value = variantKey;
   }
   return res;
 }
 
-function pickWeighted(weights: Record<string, number>, bucket: number, fallback: string): string {
+function pickWeighted(weights: Record<string, number>, bucket: number): string | undefined {
   const keys = Object.keys(weights).sort();
   let cum = 0;
   for (const k of keys) {
@@ -221,7 +225,7 @@ function pickWeighted(weights: Record<string, number>, bucket: number, fallback:
     cum += w;
     if (bucket < cum) return k;
   }
-  return fallback;
+  return undefined;
 }
 
 function resolveAttr(attr: string, distinctId: string, props: EventProperties, groups: Record<string, EventProperties>): string {
@@ -313,9 +317,9 @@ function matchCond(
 
   if (op === 'exists') return exists && raw !== null && String(raw) !== '';
   if (op === 'not_exists') return !exists || raw === null || String(raw) === '';
-  if (op === 'is_true') return exists && (raw === true || raw === 'true' || raw === 1);
-  if (op === 'is_false') return exists && !(raw === true || raw === 'true' || raw === 1);
-  if (!exists || raw === null || raw === undefined) return op === 'not_equals' || op === 'not_contains' || op === 'not_in';
+  if (op === 'is_true') return exists && isTruthy(raw);
+  if (op === 'is_false') return exists && !isTruthy(raw);
+  if (!exists || raw === null || raw === undefined) return op === 'not_equals' || op === 'neq' || op === 'not_contains' || op === 'not_in';
 
   const actual = String(raw);
   const target = String(c.value ?? '');
@@ -333,8 +337,10 @@ function matchCond(
     case 'not_contains':
       return !actual.includes(target);
     case 'starts_with':
+    case 'startswith':
       return actual.startsWith(target);
     case 'ends_with':
+    case 'endswith':
       return actual.endsWith(target);
     case 'regex':
       try {
@@ -364,9 +370,42 @@ function matchCond(
       if (op === 'lt') return af < tf;
       return af <= tf;
     }
+    case 'semver_eq':
+    case 'semver_gt':
+    case 'semver_gte':
+    case 'semver_lt':
+    case 'semver_lte': {
+      const cmp = compareSemver(actual, target);
+      if (cmp === undefined) return false;
+      if (op === 'semver_eq') return cmp === 0;
+      if (op === 'semver_gt') return cmp > 0;
+      if (op === 'semver_gte') return cmp >= 0;
+      if (op === 'semver_lt') return cmp < 0;
+      return cmp <= 0;
+    }
     default:
       return false;
   }
+}
+
+function isTruthy(v: unknown): boolean {
+  if (typeof v === 'string') return ['true', '1', 'yes'].includes(v.trim().toLowerCase());
+  if (typeof v === 'boolean' || typeof v === 'number') return Boolean(v);
+  return v !== null && v !== undefined;
+}
+
+function compareSemver(a: string, b: string): number | undefined {
+  const parse = (s: string) => {
+    const parts = s.trim().replace(/^v/, '').split(/[-+]/)[0].split('.');
+    return parts.length <= 3 && parts.every((p) => /^\d+$/.test(p)) ? parts.map(Number) : undefined;
+  };
+  const [x, y] = [parse(a), parse(b)];
+  if (!x || !y) return undefined;
+  for (let i = 0; i < 3; i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d) return Math.sign(d);
+  }
+  return 0;
 }
 
 function matchSegment(

@@ -278,14 +278,14 @@ export class Traction {
       for (const id of cohortIds) cohorts.add(id);
     }
     const res = evaluateFlagLocal(def, this.defsMap, this.defs?.segments || {}, distinctId, properties, groups, new Set(), cohorts);
-    const expKey = `${distinctId}|${flagKey}|${res.variant}`;
+    const expKey = `${distinctId}|${flagKey}|${res.variant}|${res.reason}`;
     if (!this.exposed.has(expKey)) {
       if (this.exposed.size > 50000) this.exposed.clear();
       this.exposed.add(expKey);
       this.capture({
         distinctId,
         event: '$feature_flag_called',
-        properties: { $feature_flag: flagKey, $feature_flag_response: res.variant, $feature_flag_version: res.version },
+        properties: { $feature_flag: flagKey, $feature_flag_response: res.variant, $feature_flag_version: res.version, $feature_flag_reason: res.reason },
       });
     }
     return res;

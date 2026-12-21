@@ -409,6 +409,10 @@ func (s *SQLiteStore) loadExperimentExposures(ctx context.Context, exp *store.Ex
 		if variantVal == "" || variantVal == "<nil>" {
 			continue
 		}
+		switch props["$feature_flag_reason"] {
+		case "DISABLED", "PREREQUISITE_FAILED", "OVERRIDE", "NAMESPACE_EXCLUDED", "NOT_IN_ROLLOUT":
+			continue // got a variant without taking part in the draw
+		}
 		unitID := resolvePersonID(personMap, did)
 		dayStr := time.UnixMilli(tsMs).UTC().Format("2006-01-02")
 		dayKey := dayStr + "|" + variantVal + "|" + unitID

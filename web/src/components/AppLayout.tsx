@@ -1,423 +1,350 @@
-import { useEffect, useRef, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import {
-  Activity,
-  BarChart3,
-  Bug,
-  Building2,
-  ChevronDown,
-  Command as CommandIcon,
-  Database,
-  Flag,
-  FlaskConical,
-  FolderKanban,
-  GitBranch,
-  Grid3X3,
-  LogOut,
-  MessageSquare,
-  Moon,
-  PlaySquare,
-  Plus,
-  Settings,
-  Sun,
-  Users,
-} from 'lucide-react';
-import { useApp, type DateRange } from '@/context/AppContext';
-import { useTheme } from '@/lib/theme';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
+import { Check, ChevronsUpDown, LogOut, Menu, Monitor, Moon, Plus, Search, Sparkles, Sun, X } from 'lucide-react';
+import { toast } from 'sonner';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { api } from '@/lib/api';
+import { NAV, SETTINGS, type NavItem } from '@/lib/nav';
+import { useTheme, type ThemeChoice } from '@/lib/theme';
+import { useProjectPath } from '@/lib/url';
+import { cn } from '@/lib/utils';
+import { useApp } from '@/context/AppContext';
 import { BrandLogo } from '@/components/BrandLogo';
 import { CommandMenu } from '@/components/CommandMenu';
 import { GettingStarted } from '@/components/GettingStarted';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import { api } from '@/lib/api';
+import { Field, Input } from '@/components/ui/input';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/menu';
+import { errorMessage, SkeletonRows } from '@/components/ui/page';
 
-const NAV_GROUPS = [
-  {
-    label: 'Analytics',
-    items: [
-      { to: '/app', label: 'Overview', icon: BarChart3, shortcut: ['G', 'W'], end: true },
-      { to: '/app/events', label: 'Events', icon: Activity, shortcut: ['G', 'E'] },
-      { to: '/app/insights', label: 'Insights & SQL', icon: Database, shortcut: ['G', 'I'] },
-      { to: '/app/funnels', label: 'Funnels', icon: GitBranch, shortcut: ['G', 'U'] },
-      { to: '/app/retention', label: 'Retention', icon: Grid3X3, shortcut: ['G', 'N'] },
-      { to: '/app/persons', label: 'Persons & Groups', icon: Users, shortcut: ['G', 'P'] },
-    ],
-  },
-  {
-    label: 'Release',
-    items: [
-      { to: '/app/flags', label: 'Feature Flags', icon: Flag, shortcut: ['G', 'F'] },
-      { to: '/app/experiments', label: 'Experiments', icon: FlaskConical, shortcut: ['G', 'X'] },
-    ],
-  },
-  {
-    label: 'Observe',
-    items: [
-      { to: '/app/replays', label: 'Session Replays', icon: PlaySquare, shortcut: ['G', 'R'] },
-      { to: '/app/errors', label: 'Errors', icon: Bug, shortcut: ['G', 'D'] },
-      { to: '/app/surveys', label: 'Surveys & Alerts', icon: MessageSquare, shortcut: ['G', 'V'] },
-    ],
-  },
-  {
-    label: 'System',
-    items: [{ to: '/app/settings', label: 'Settings', icon: Settings, shortcut: ['G', 'S'] }],
-  },
-];
-
-const RANGES: DateRange[] = ['24h', '7d', '30d', '90d'];
+export const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
 export function AppLayout() {
-  const {
-    user,
-    organizations,
-    currentOrg,
-    projects,
-    currentProject,
-    range,
-    setRange,
-    setCommandOpen,
-    selectOrg,
-    selectProject,
-    refreshAuth,
-    logout,
-  } = useApp();
-  const { theme, toggleTheme } = useTheme();
-  const navigate = useNavigate();
-
-  const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [newOrgOpen, setNewOrgOpen] = useState(false);
-  const [newOrgName, setNewOrgName] = useState('');
-  const [creatingOrg, setCreatingOrg] = useState(false);
-  const gPressedAt = useRef<number>(0);
+  const { currentProject, setCommandOpen } = useApp();
+  const { pathname } = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const main = useRef<HTMLElement>(null);
+  useShortcuts();
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isInput =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
-
-      if (isInput || e.metaKey || e.ctrlKey || e.altKey) return;
-
-      const key = e.key.toLowerCase();
-      if (key === '/') {
-        const searchEl = document.querySelector<HTMLInputElement>('[data-global-search="true"]');
-        if (searchEl) {
-          e.preventDefault();
-          searchEl.focus();
-        } else {
-          e.preventDefault();
-          setCommandOpen(true);
-        }
-        return;
-      }
-
-      if (key === 'g') {
-        gPressedAt.current = Date.now();
-        return;
-      }
-
-      if (Date.now() - gPressedAt.current < 900) {
-        gPressedAt.current = 0;
-        const map: Record<string, string> = {
-          w: '/app',
-          e: '/app/events',
-          i: '/app/insights',
-          u: '/app/funnels',
-          n: '/app/retention',
-          p: '/app/persons',
-          r: '/app/replays',
-          f: '/app/flags',
-          x: '/app/experiments',
-          d: '/app/errors',
-          v: '/app/surveys',
-          s: '/app/settings',
-        };
-        if (map[key]) {
-          e.preventDefault();
-          navigate(map[key]);
-        }
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigate, setCommandOpen]);
-
-  const handleCreateOrg = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newOrgName.trim()) return;
-    setCreatingOrg(true);
-    try {
-      const res = await api.createOrg(newOrgName.trim());
-      localStorage.setItem('traction_org', res.organization.id);
-      await refreshAuth();
-      setNewOrgName('');
-      setNewOrgOpen(false);
-    } finally {
-      setCreatingOrg(false);
-    }
-  };
+    setMenuOpen(false);
+    main.current?.scrollTo(0, 0);
+  }, [pathname]);
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-background text-foreground">
-      {/* Calm Matte Sidebar */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-sidebar">
-        <div className="relative p-3">
-          <div className="mb-3 flex items-center justify-between px-1">
-            <BrandLogo size="sm" />
-            <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-wider text-muted">
-              {currentOrg?.plan_tier || 'free'}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setSwitcherOpen((o) => !o)}
-            className="flex w-full items-center justify-between rounded-xl border border-border bg-surface px-2.5 py-2 text-left shadow-card transition-colors hover:border-border-strong"
-          >
-            <div className="min-w-0">
-              <div className="truncate text-xs font-medium text-foreground">
-                {currentProject?.name || 'Select project'}
-              </div>
-              <div className="truncate text-[11px] text-subtle">{currentOrg?.name || 'Workspace'}</div>
-            </div>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-subtle" />
-          </button>
-
-          {switcherOpen && (
-            <>
-              <div className="fixed inset-0 z-30" onClick={() => setSwitcherOpen(false)} />
-              <div className="pane-in absolute left-3 right-3 top-[104px] z-40 rounded-xl border border-border-strong bg-surface p-1.5 shadow-card-lg">
-                <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-subtle">
-                  Organizations
-                </div>
-                {organizations.map((org) => (
-                  <button
-                    key={org.id}
-                    type="button"
-                    onClick={() => {
-                      selectOrg(org.id);
-                      setSwitcherOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
-                      org.id === currentOrg?.id
-                        ? 'bg-secondary text-foreground font-medium'
-                        : 'text-muted hover:bg-secondary/50 hover:text-foreground'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <Building2 className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{org.name}</span>
-                    </span>
-                    <span className="font-mono text-[10px] uppercase text-subtle">{org.role}</span>
-                  </button>
-                ))}
-
-                <div className="my-1 border-t border-border" />
-                <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-subtle">
-                  Projects
-                </div>
-                {projects.map((proj) => (
-                  <button
-                    key={proj.id}
-                    type="button"
-                    onClick={() => {
-                      selectProject(proj.id);
-                      setSwitcherOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
-                      proj.id === currentProject?.id
-                        ? 'bg-secondary text-foreground font-medium'
-                        : 'text-muted hover:bg-secondary/50 hover:text-foreground'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <FolderKanban className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{proj.name}</span>
-                    </span>
-                  </button>
-                ))}
-
-                <div className="my-1 border-t border-border" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSwitcherOpen(false);
-                    setNewOrgOpen(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-muted hover:bg-secondary/60 hover:text-foreground"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  New Organization
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Cmd+K Search Trigger */}
-        <div className="px-3 pb-2">
-          <button
-            type="button"
-            onClick={() => setCommandOpen(true)}
-            className="flex w-full items-center justify-between rounded-lg border border-border/80 bg-surface/60 px-2.5 py-1.5 text-xs text-subtle transition-colors hover:border-border-strong hover:text-foreground"
-          >
-            <span className="flex items-center gap-2">
-              <CommandIcon className="h-3 w-3" />
-              Search or jump...
-            </span>
-            <span className="kbd-badge">⌘K</span>
-          </button>
-        </div>
-
-        {/* Calm Grouped Navigation */}
-        <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label}>
-              <div className="mb-1 px-2.5 text-[10px] font-medium uppercase tracking-wider text-subtle/80">
-                {group.label}
-              </div>
-              <div className="space-y-0.5">
-                {group.items.map((item) => (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.end}
-                    className={({ isActive }) =>
-                      `group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all duration-150 ${
-                        isActive
-                          ? 'bg-surface text-foreground font-medium shadow-pill'
-                          : 'text-muted hover:bg-surface/50 hover:text-foreground'
-                      }`
-                    }
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <item.icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
-                      {item.label}
-                    </span>
-                    <span className="hidden items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-75 sm:flex">
-                      {item.shortcut.map((k) => (
-                        <span key={k} className="kbd-badge">
-                          {k}
-                        </span>
-                      ))}
-                    </span>
-                  </NavLink>
-                ))}
-              </div>
-            </div>
-          ))}
-        </nav>
-
-        {/* User Footer */}
-        <div className="border-t border-border p-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="truncate text-xs font-medium text-foreground">{user?.name}</div>
-              <div className="truncate text-[11px] text-subtle">{user?.email}</div>
-            </div>
-            <div className="flex items-center gap-0.5">
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={toggleTheme}
-                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              >
-                {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={async () => {
-                  await logout();
-                  navigate('/login');
-                }}
-                title="Sign out"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-          </div>
-        </div>
+    <div className="flex h-dvh overflow-hidden">
+      <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-primary focus:px-3 focus:py-2 focus:text-white">
+        Skip to content
+      </a>
+      <aside className="hidden w-60 shrink-0 border-r border-border bg-sidebar lg:flex">
+        <Sidebar />
       </aside>
 
-      {/* Main Content Area with Progressive Blur Header */}
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="relative z-20 flex h-14 shrink-0 items-center justify-between px-6">
-          {/* Open Analytics–inspired 3-layer progressive blur fade */}
-          <div className="header-blur-stack" aria-hidden="true">
-            <div className="header-blur-layer-1" />
-            <div className="header-blur-layer-2" />
-            <div className="header-blur-layer-3" />
-          </div>
-
-          <div className="relative flex items-center gap-2 text-xs text-subtle">
-            <span className="font-medium text-foreground/90">{currentOrg?.name}</span>
-            <span aria-hidden="true" className="h-3.5 w-px rotate-12 bg-border-strong" />
-            <span className="font-mono text-[11.5px] text-muted">{currentProject?.name}</span>
-          </div>
-
-          <div className="relative flex items-center gap-2.5">
-            <GettingStarted />
-            <div className="seg-group">
-              {RANGES.map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => setRange(r)}
-                  className={`seg-pill font-mono ${range === r ? 'seg-pill-active' : 'seg-pill-idle'}`}
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
-          </div>
-        </header>
-
-        <main className="flex-1 overflow-y-auto px-6 pb-10 pt-2">
-          <div className="mx-auto max-w-6xl">
-            <Outlet />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex h-14 shrink-0 items-center gap-1 border-b border-border bg-sidebar px-2 lg:hidden">
+          <Button variant="ghost" size="icon" className="h-10 w-10" title="Open menu" onClick={() => setMenuOpen(true)}>
+            <Menu className="h-5 w-5" />
+          </Button>
+          <span className="min-w-0 flex-1 truncate font-medium">{currentProject?.name}</span>
+          <Button variant="ghost" size="icon" className="h-10 w-10" title="Search" onClick={() => setCommandOpen(true)}>
+            <Search className="h-5 w-5" />
+          </Button>
+        </div>
+        {currentProject?.is_demo && <SampleBar />}
+        <main id="main" ref={main} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto focus:outline-none">
+          <div className="mx-auto max-w-[1240px] px-4 pb-16 pt-5 sm:px-6 lg:px-8 lg:pt-7">
+            <ErrorBoundary key={pathname}>
+              <Suspense fallback={<SkeletonRows />}>
+                <Outlet />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </main>
       </div>
 
+      <DialogPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 z-40 animate-fade-in bg-[#0b0d13]/50 lg:hidden" />
+          <DialogPrimitive.Content aria-describedby={undefined} className="fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] animate-sheet-left bg-sidebar shadow-card-lg focus:outline-none lg:hidden">
+            <DialogPrimitive.Title className="sr-only">Menu</DialogPrimitive.Title>
+            <Sidebar />
+            <DialogPrimitive.Close aria-label="Close menu" className="absolute right-2 top-3 inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted">
+              <X className="h-4 w-4" />
+            </DialogPrimitive.Close>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
       <CommandMenu />
-
-      <Dialog open={newOrgOpen} onOpenChange={setNewOrgOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Create Organization</DialogTitle>
-            <DialogDescription>
-              Isolated workspace with its own projects, environments, and team members.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleCreateOrg} className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted">Organization Name</label>
-              <Input
-                value={newOrgName}
-                onChange={(e) => setNewOrgName(e.target.value)}
-                placeholder="Acme Engineering"
-                required
-                autoFocus
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setNewOrgOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={creatingOrg}>
-                {creatingOrg ? 'Creating...' : 'Create Organization'}
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
     </div>
   );
+}
+
+function Sidebar() {
+  const { setCommandOpen } = useApp();
+  return (
+    <div className="flex min-w-0 flex-1 flex-col">
+      <div className="px-3 pb-2 pt-3.5">
+        <Link to="/app" className="mb-3 inline-flex rounded px-1.5">
+          <BrandLogo size="sm" />
+        </Link>
+        <ProjectSwitcher />
+        <button
+          type="button"
+          onClick={() => setCommandOpen(true)}
+          className="mt-2 flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-sm text-muted transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          <Search className="h-4 w-4" />
+          Search
+          <kbd className="kbd-badge ml-auto">{isMac ? '⌘K' : 'Ctrl K'}</kbd>
+        </button>
+      </div>
+      <nav aria-label="Main" className="flex-1 overflow-y-auto px-3 pb-3">
+        {NAV.map((group) => (
+          <div key={group.label} className="mt-3.5 first:mt-1">
+            <div className="px-2.5 pb-1 text-2xs text-subtle">{group.label}</div>
+            {group.items.map((item) => (
+              <SideLink key={item.page} item={item} />
+            ))}
+          </div>
+        ))}
+      </nav>
+      <div className="px-3 pb-3">
+        <GettingStarted />
+        <SideLink item={SETTINGS} />
+        <AccountMenu />
+      </div>
+    </div>
+  );
+}
+
+function SideLink({ item }: { item: NavItem }) {
+  const path = useProjectPath();
+  return (
+    <NavLink
+      to={path(item.page)}
+      end={item.page === ''}
+      title={`G then ${item.key}`}
+      className={({ isActive }) =>
+        cn(
+          'flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors',
+          isActive ? 'bg-primary/12 font-medium text-accent dark:bg-primary/25' : 'text-foreground/80 hover:bg-secondary hover:text-foreground'
+        )
+      }
+    >
+      <item.icon className="h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+      {item.label}
+    </NavLink>
+  );
+}
+
+function ProjectSwitcher() {
+  const { organizations, currentOrg, currentProject, allProjects, selectProject, refreshAuth, refreshProjects } = useApp();
+  const navigate = useNavigate();
+  const [creating, setCreating] = useState<'project' | 'organization' | null>(null);
+  const canAdmin = currentOrg?.role === 'owner' || currentOrg?.role === 'admin';
+  const hasSample = allProjects.some((p) => p.organization_id === currentOrg?.id && p.is_demo);
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger className="flex w-full items-center gap-2 rounded-lg border border-border-strong bg-surface px-2.5 py-1.5 text-left transition-colors hover:border-subtle/60 data-[state=open]:border-accent">
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium">{currentProject?.name ?? 'Choose a project'}</span>
+            <span className="block truncate text-2xs text-subtle">{currentOrg?.name}</span>
+          </span>
+          <ChevronsUpDown className="h-4 w-4 shrink-0 text-subtle" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="w-64">
+          {organizations.map((org) => (
+            <div key={org.id}>
+              <DropdownMenuLabel>{org.name}</DropdownMenuLabel>
+              {allProjects
+                .filter((p) => p.organization_id === org.id)
+                .map((p) => (
+                  <DropdownMenuItem key={p.id} onSelect={() => selectProject(p.id)}>
+                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    {p.id === currentProject?.id && <Check aria-label="Current project" />}
+                  </DropdownMenuItem>
+                ))}
+            </div>
+          ))}
+          <DropdownMenuSeparator />
+          {canAdmin && (
+            <DropdownMenuItem onSelect={() => setCreating('project')}>
+              <Plus /> New project
+            </DropdownMenuItem>
+          )}
+          {canAdmin && !hasSample && currentOrg && (
+            <DropdownMenuItem
+              onSelect={() =>
+                toast.promise(
+                  api.createDemoProject(currentOrg.id).then(async ({ project }) => {
+                    await refreshProjects();
+                    navigate(`/app/${project.id}`);
+                  }),
+                  { loading: 'Filling a sample project…', success: 'Sample project ready', error: errorMessage }
+                )
+              }
+            >
+              <Sparkles /> Add the sample project
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => setCreating('organization')}>
+            <Plus /> New organization
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <CreateDialog
+        kind={creating}
+        onClose={() => setCreating(null)}
+        onCreate={async (name) => {
+          if (creating === 'project' && currentOrg) {
+            const { project } = await api.createProject(currentOrg.id, { name, replay_enabled: true });
+            await refreshProjects();
+            navigate(`/app/${project.id}/setup`);
+          } else {
+            const { project } = await api.createOrg(name);
+            await refreshAuth();
+            navigate(`/app/${project.id}/setup`);
+          }
+        }}
+      />
+    </>
+  );
+}
+
+function CreateDialog({ kind, onClose, onCreate }: { kind: 'project' | 'organization' | null; onClose: () => void; onCreate: (name: string) => Promise<void> }) {
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  return (
+    <Dialog open={kind !== null} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>New {kind}</DialogTitle>
+          <DialogDescription>
+            {kind === 'project' ? 'One project per app or site. Its events, flags and replays stay apart from the others.' : 'Its own projects, members and plan. It starts with one project.'}
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-5"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSaving(true);
+            setError('');
+            try {
+              await onCreate(name.trim());
+              setName('');
+              onClose();
+            } catch (err) {
+              setError(errorMessage(err));
+            } finally {
+              setSaving(false);
+            }
+          }}
+        >
+          <Field label="Name" error={error}>
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === 'project' ? 'Web app' : 'Acme'} required autoFocus />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={saving || !name.trim()}>Create {kind}</Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+const THEMES: { value: ThemeChoice; label: string; icon: typeof Sun }[] = [
+  { value: 'system', label: 'Match device', icon: Monitor },
+  { value: 'light', label: 'Light', icon: Sun },
+  { value: 'dark', label: 'Dark', icon: Moon },
+];
+
+function AccountMenu() {
+  const { user, logout } = useApp();
+  const { choice, setTheme } = useTheme();
+  const navigate = useNavigate();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger className="mt-1 flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-secondary data-[state=open]:bg-secondary">
+        <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-2xs font-semibold text-white">
+          {(user?.name || user?.email || '?').charAt(0).toUpperCase()}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-sm">{user?.name || user?.email}</span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="top" className="w-56">
+        <DropdownMenuLabel><span className="block truncate">{user?.email}</span></DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {THEMES.map((t) => (
+          <DropdownMenuItem key={t.value} onSelect={() => setTheme(t.value)}>
+            <t.icon />
+            <span className="flex-1">{t.label}</span>
+            {choice === t.value && <Check aria-label="Selected" />}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={async () => {
+            await logout();
+            navigate('/login');
+          }}
+        >
+          <LogOut /> Sign out
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function SampleBar() {
+  const { allProjects, selectProject } = useApp();
+  const real = allProjects.find((p) => !p.is_demo);
+  return (
+    <div className="flex shrink-0 items-center justify-center gap-3 bg-primary px-4 py-1.5 text-center text-xs text-white">
+      <span>Sample data from a made-up notes app.<span className="hidden sm:inline"> Change anything you like.</span></span>
+      {real && (
+        <button type="button" className="shrink-0 font-semibold underline underline-offset-2" onClick={() => selectProject(real.id)}>
+          Go to {real.name}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** G then a letter goes to a page, / searches the page or opens the command menu. */
+function useShortcuts() {
+  const { setCommandOpen } = useApp();
+  const navigate = useNavigate();
+  const path = useProjectPath();
+  const gAt = useRef(0);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, [contenteditable], [role=dialog], [role=menu]')) return;
+      const key = e.key.toUpperCase();
+      if (key === '/') {
+        e.preventDefault();
+        const search = document.querySelector<HTMLInputElement>('[data-search]');
+        if (search) search.focus();
+        else setCommandOpen(true);
+      } else if (Date.now() - gAt.current < 900) {
+        gAt.current = 0;
+        const item = [...NAV.flatMap((g) => g.items), SETTINGS].find((i) => i.key === key);
+        if (item) {
+          e.preventDefault();
+          navigate(path(item.page));
+        }
+      } else if (key === 'G') gAt.current = Date.now();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [navigate, path, setCommandOpen]);
 }

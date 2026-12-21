@@ -1,330 +1,486 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
-import { Bug, CheckCircle2, EyeOff, FileCode2, PlaySquare, RotateCcw, Search, Upload } from 'lucide-react';
-import { api, type ErrorEvent, type ErrorIssue, type SourceMapRecord } from '@/lib/api';
+import { useState, type FormEvent } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ChevronLeft, ChevronRight, CirclePlay, Upload } from 'lucide-react';
+import { toast } from 'sonner';
+import { api, type ErrorEvent, type ErrorFrame, type ErrorIssue } from '@/lib/api';
+import { useItemRoute, usePeople } from '@/lib/activity';
+import { useInvalidate, useProjectQuery } from '@/lib/query';
+import { useProjectPath, useUrlState } from '@/lib/url';
+import { cn, formatBucket, formatDate, formatDateTime, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { useApp } from '@/context/AppContext';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { CodeBlock } from '@/components/CodeBlock';
+import { PropertyTable, SectionTitle } from '@/components/PropertyTable';
+import { SearchInput } from '@/components/SearchInput';
+import { Who } from '@/components/Who';
+import { TimeChart } from '@/components/charts/TimeChart';
 import { Badge, Card } from '@/components/ui/badge';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { CopyButton } from '@/components/ui/copy-button';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, SheetBody, SheetContent, SheetFooter, SheetHeader } from '@/components/ui/dialog';
+import { Field, Input, Textarea } from '@/components/ui/input';
+import { EmptyState, errorMessage, ErrorState, PageHeader, SkeletonRows, Tabs } from '@/components/ui/page';
+
+type Status = ErrorIssue['status'];
+type View = Status | 'all' | 'source-maps';
+
+const DAYS = 30;
+
+/** How often each error happened on each of the last 30 days. */
+function useDailyCounts() {
+  const q = useProjectQuery(['error-days'], (pid) =>
+    api.runSQL(
+      pid,
+      `SELECT issue_id, date(timestamp / 1000, 'unixepoch') AS day, COUNT(*) FROM error_events
+       WHERE timestamp >= (strftime('%s', 'now', 'start of day') - ${(DAYS - 1) * 86400}) * 1000
+       GROUP BY issue_id, day`
+    )
+  );
+  const today = Date.parse(new Date().toISOString().slice(0, 10));
+  const days = Array.from({ length: DAYS }, (_, i) => new Date(today - (DAYS - 1 - i) * 86_400_000).toISOString().slice(0, 10));
+  const counts = new Map<string, number[]>();
+  for (const [issue, day, n] of q.data?.rows ?? []) {
+    const at = days.indexOf(String(day));
+    if (at < 0) continue;
+    const row = counts.get(String(issue)) ?? Array<number>(DAYS).fill(0);
+    row[at] = Number(n);
+    counts.set(String(issue), row);
+  }
+  // A cut-off answer would draw a wrong trend, so it draws none.
+  return { days, counts, ready: Boolean(q.data) && !q.data?.truncated };
+}
 
 export function ErrorsPage() {
-  const { currentProject } = useApp();
-  const [tab, setTab] = useState<'issues' | 'sourcemaps'>('issues');
-  const [status, setStatus] = useState<'open' | 'resolved' | 'ignored' | 'all'>('open');
-  const [search, setSearch] = useState('');
-  const [issues, setIssues] = useState<ErrorIssue[]>([]);
-  const [selected, setSelected] = useState<{ issue: ErrorIssue; events: ErrorEvent[] } | null>(null);
+  const { issueId } = useParams();
+  const [view, setView] = useUrlState<View>('status', 'open');
+  const { close } = useItemRoute('errors');
+  return (
+    <>
+      <PageHeader title="Errors" description="What broke in your app, grouped by cause, with who it reached and what they were doing." />
+      <Tabs
+        label="Errors by status"
+        value={view}
+        onChange={setView}
+        className="mb-4"
+        tabs={[
+          { value: 'open', label: 'Open' },
+          { value: 'resolved', label: 'Resolved' },
+          { value: 'ignored', label: 'Ignored' },
+          { value: 'all', label: 'All' },
+          { value: 'source-maps', label: 'Source maps' },
+        ]}
+      />
+      {view === 'source-maps' ? <SourceMaps /> : <Issues status={view} />}
+      <Dialog open={Boolean(issueId)} onOpenChange={(o) => !o && close()}>
+        {issueId && <IssueSheet key={issueId} id={issueId} onClose={close} />}
+      </Dialog>
+    </>
+  );
+}
 
-  // Source maps state
-  const [maps, setMaps] = useState<SourceMapRecord[]>([]);
-  const [mapReleaseFilter, setMapReleaseFilter] = useState('');
-  const [uploadRelease, setUploadRelease] = useState('');
-  const [uploadFilename, setUploadFilename] = useState('');
-  const [uploadContent, setUploadContent] = useState('');
-  const [uploadStatus, setUploadStatus] = useState('');
-  const [uploading, setUploading] = useState(false);
+const EMPTY: Record<Exclude<View, 'source-maps'>, [string, string]> = {
+  open: ['No open errors', 'Errors that your app doesn’t catch show up here on their own, once the Traction script is on the page.'],
+  resolved: ['Nothing resolved yet', 'Resolve an error once its fix is out. It moves back to Open if it happens again.'],
+  ignored: ['Nothing ignored', 'Ignore errors that you can’t or won’t fix, such as those of browser extensions.'],
+  all: ['No errors', 'Errors that your app doesn’t catch show up here on their own, once the Traction script is on the page.'],
+};
 
-  const loadIssues = useCallback(async () => {
-    if (!currentProject) return;
-    const res = await api.listErrors(currentProject.id, status, search);
-    setIssues(res.issues || []);
-  }, [currentProject, status, search]);
-
-  const loadMaps = useCallback(async () => {
-    if (!currentProject) return;
-    const res = await api.listSourceMaps(currentProject.id, mapReleaseFilter);
-    setMaps(res.source_maps || []);
-  }, [currentProject, mapReleaseFilter]);
-
-  useEffect(() => {
-    if (tab === 'issues') loadIssues();
-    else loadMaps();
-  }, [tab, loadIssues, loadMaps]);
-
-  const setIssueStatus = async (issueId: string, next: 'open' | 'resolved' | 'ignored') => {
-    if (!currentProject) return;
-    await api.updateErrorStatus(currentProject.id, issueId, next);
-    setSelected(null);
-    loadIssues();
-  };
-
-  const handleFilePick = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!uploadFilename.trim()) setUploadFilename(file.name);
-    const text = await file.text();
-    setUploadContent(text);
-  };
-
-  const handleUploadMap = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!currentProject || !uploadRelease.trim() || !uploadFilename.trim() || !uploadContent.trim()) {
-      setUploadStatus('Release, filename, and source map JSON content are required.');
-      return;
-    }
-    setUploading(true);
-    setUploadStatus('');
-    try {
-      await api.uploadSourceMap(currentProject.id, {
-        release: uploadRelease.trim(),
-        filename: uploadFilename.trim(),
-        content: uploadContent,
-      });
-      setUploadFilename('');
-      setUploadContent('');
-      setUploadStatus('Source map uploaded.');
-      loadMaps();
-    } catch (err) {
-      setUploadStatus(err instanceof Error ? err.message : 'Upload failed');
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  if (!currentProject) return null;
+function Issues({ status }: { status: Exclude<View, 'source-maps'> }) {
+  const [search, setSearch] = useUrlState<string>('q', '');
+  const { open, href } = useItemRoute('errors');
+  const q = useProjectQuery(['errors', status, search], (pid) => api.listErrors(pid, status, search));
+  const { counts, ready } = useDailyCounts();
+  const issues = q.data?.issues ?? [];
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-normal tracking-tight text-foreground">Errors</h1>
-          <p className="mt-0.5 text-xs text-muted">
-            Grouped exceptions correlated with active Feature Flags, Session Replays, and Source Maps.
-          </p>
-        </div>
-        <div className="seg-group">
-          <button
-            type="button"
-            onClick={() => setTab('issues')}
-            className={`seg-pill ${tab === 'issues' ? 'seg-pill-active' : 'seg-pill-idle'}`}
-          >
-            <Bug className="h-3.5 w-3.5" /> Issues ({issues.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('sourcemaps')}
-            className={`seg-pill ${tab === 'sourcemaps' ? 'seg-pill-active' : 'seg-pill-idle'}`}
-          >
-            <FileCode2 className="h-3.5 w-3.5" /> Source Maps ({maps.length})
-          </button>
-        </div>
-      </div>
-
-      {tab === 'issues' && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative w-full sm:w-72">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-subtle" />
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search title, type, or culprit…"
-                className="h-8 pl-8 text-xs"
-              />
-            </div>
-            <div className="seg-group">
-              {(['open', 'resolved', 'ignored', 'all'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setStatus(st)}
-                  className={`seg-pill capitalize ${status === st ? 'seg-pill-active' : 'seg-pill-idle'}`}
-                >
-                  {st}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <Card className="divide-y divide-border">
-            {issues.length === 0 ? (
-              <div className="p-10 text-center">
-                <Bug className="mx-auto h-7 w-7 text-subtle" />
-                <p className="mt-2 text-xs text-muted">No {status} error issues recorded.</p>
-              </div>
-            ) : (
-              issues.map((iss) => (
-                <button
-                  key={iss.id}
-                  type="button"
-                  onClick={async () => setSelected(await api.getError(currentProject.id, iss.id))}
-                  className="flex w-full items-center justify-between px-4 py-3 text-left text-xs hover:bg-surface-elevated"
-                >
-                  <div className="min-w-0 pr-4">
-                    <div className="flex items-center gap-2">
-                      <Badge variant={iss.status === 'open' ? 'negative' : iss.status === 'resolved' ? 'positive' : 'default'}>
-                        {iss.type}
-                      </Badge>
-                      <span className="truncate font-medium text-foreground">{iss.title}</span>
-                    </div>
-                    <p className="mt-1 font-mono text-[10px] text-subtle">
-                      {iss.culprit || 'unknown'} · release {iss.release || '—'} · last seen {new Date(iss.last_seen_at).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="shrink-0 text-right font-mono text-[11px]">
-                    <div className="text-foreground">{iss.occurrences} events</div>
-                    <div className="text-subtle">{iss.affected_users} users</div>
-                  </div>
-                </button>
-              ))
-            )}
-          </Card>
-        </div>
-      )}
-
-      {tab === 'sourcemaps' && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Card className="p-4 space-y-3">
-            <h2 className="text-xs font-semibold text-foreground">Upload Source Map (v3)</h2>
-            <form onSubmit={handleUploadMap} className="space-y-2.5">
-              <div className="grid gap-2 sm:grid-cols-2">
-                <Input
-                  value={uploadRelease}
-                  onChange={(e) => setUploadRelease(e.target.value)}
-                  placeholder="Release (e.g. 1.4.0)"
-                  className="h-8 font-mono text-xs"
-                />
-                <Input
-                  value={uploadFilename}
-                  onChange={(e) => setUploadFilename(e.target.value)}
-                  placeholder="app.min.js.map"
-                  className="h-8 font-mono text-xs"
-                />
-              </div>
-              <label className="block text-[11px] text-muted">
-                Choose `.map` file
-                <input
-                  type="file"
-                  accept=".map,.json,application/json"
-                  onChange={handleFilePick}
-                  className="mt-1 block w-full text-xs text-muted file:mr-3 file:rounded file:border file:border-border file:bg-surface-elevated file:px-2.5 file:py-1 file:text-xs file:text-foreground"
-                />
-              </label>
-              <textarea
-                value={uploadContent}
-                onChange={(e) => setUploadContent(e.target.value)}
-                rows={6}
-                placeholder='{"version":3,"sources":["src/app.ts"],"names":[],"mappings":"..."}'
-                className="w-full rounded border border-border bg-background p-2.5 font-mono text-[11px] text-foreground"
-              />
-              <div className="flex items-center gap-3">
-                <Button type="submit" size="sm" disabled={uploading}>
-                  <Upload className="h-3.5 w-3.5" /> {uploading ? 'Uploading…' : 'Upload Source Map'}
-                </Button>
-                {uploadStatus && <span className="text-xs text-muted">{uploadStatus}</span>}
-              </div>
-            </form>
-          </Card>
-
-          <Card className="p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold text-foreground">Uploaded Maps</h2>
-              <Input
-                value={mapReleaseFilter}
-                onChange={(e) => setMapReleaseFilter(e.target.value)}
-                placeholder="Filter by release…"
-                className="h-7 w-40 font-mono text-xs"
-              />
-            </div>
-            {maps.length === 0 ? (
-              <p className="py-8 text-center text-xs text-subtle">No source maps uploaded yet.</p>
-            ) : (
-              <div className="space-y-1.5">
-                {maps.map((m) => (
-                  <div key={m.id} className="flex items-center justify-between rounded border border-border bg-background px-3 py-2 text-xs">
-                    <div className="min-w-0 pr-2">
-                      <div className="truncate font-mono text-foreground">{m.filename}</div>
-                      <div className="font-mono text-[10px] text-subtle">
-                        release {m.release} · {(m.size_bytes / 1024).toFixed(1)} KB
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono text-[10px] text-subtle">
-                      {new Date(m.created_at).toLocaleDateString()}
+    <>
+      <SearchInput label="Search by message, type or file" value={search} onChange={setSearch} className="mb-4 sm:w-80" />
+      <Card className="overflow-hidden">
+        {q.isError && !q.data ? (
+          <ErrorState error={q.error} onRetry={q.refetch} />
+        ) : !q.data ? (
+          <SkeletonRows />
+        ) : issues.length === 0 ? (
+          search ? <EmptyState title="No error matches" /> : <EmptyState title={EMPTY[status][0]} description={EMPTY[status][1]} />
+        ) : (
+          <table className={cn('w-full table-fixed text-sm transition-opacity', q.isPlaceholderData && 'opacity-60')}>
+            <thead className="table-head">
+              <tr>
+                <th className="px-4 py-2.5 font-medium">Error</th>
+                <th className="hidden w-40 px-4 py-2.5 font-medium lg:table-cell">Last 30 days</th>
+                <th className="w-20 px-4 py-2.5 text-right font-medium sm:w-24">Times</th>
+                <th className="hidden w-24 px-4 py-2.5 text-right font-medium sm:table-cell">People</th>
+                <th className="hidden w-28 px-4 py-2.5 text-right font-medium md:table-cell">Last seen</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {issues.map((iss) => (
+                <tr key={iss.id} onClick={() => open(iss.id)} className="cursor-pointer transition-colors hover:bg-surface-elevated">
+                  <td className="px-4 py-3">
+                    <Link to={href(iss.id)} state={{ fromList: true }} onClick={(e) => e.stopPropagation()} className="line-clamp-2 font-medium [overflow-wrap:anywhere] hover:text-accent">
+                      {iss.title || iss.type}
+                    </Link>
+                    <span className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-muted">
+                      {status === 'all' && <StatusBadge status={iss.status} />}
+                      <span className="truncate" title={iss.culprit}>{[iss.type, iss.culprit].filter(Boolean).join(' in ')}</span>
+                      <span className="ml-auto shrink-0 tabular-nums md:hidden" title={formatDateTime(iss.last_seen_at)}>{formatRelativeTime(iss.last_seen_at)}</span>
                     </span>
-                  </div>
-                ))}
-              </div>
+                  </td>
+                  <td className="hidden px-4 py-3 lg:table-cell">{ready && <Spark values={counts.get(iss.id)} />}</td>
+                  <td className="px-4 py-3 text-right tabular-nums">{formatNumber(iss.occurrences)}</td>
+                  <td className="hidden px-4 py-3 text-right tabular-nums sm:table-cell">{formatNumber(iss.affected_users)}</td>
+                  <td className="hidden whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums text-muted md:table-cell" title={formatDateTime(iss.last_seen_at)}>{formatRelativeTime(iss.last_seen_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+    </>
+  );
+}
+
+function StatusBadge({ status }: { status: Status }) {
+  return <Badge variant={status === 'open' ? 'negative' : status === 'resolved' ? 'positive' : 'default'}>{status === 'open' ? 'Open' : status === 'resolved' ? 'Resolved' : 'Ignored'}</Badge>;
+}
+
+function Spark({ values }: { values?: number[] }) {
+  if (!values) return <span className="text-xs text-subtle">None</span>;
+  const max = Math.max(...values);
+  return (
+    <svg viewBox="0 0 120 28" className="h-7 w-[120px]" role="img" aria-label={`Up to ${max} a day in the last 30 days`}>
+      <line x1="0" x2="120" y1="27.5" y2="27.5" stroke="var(--border-strong)" />
+      {values.map((v, i) => v > 0 && <rect key={i} x={i * 4} width={3} y={27 - Math.max(2, (v / max) * 25)} height={Math.max(2, (v / max) * 25)} fill="var(--series-1)" />)}
+    </svg>
+  );
+}
+
+// ---------------------------------------------------------------- One error
+
+function IssueSheet({ id, onClose }: { id: string; onClose: () => void }) {
+  const { currentProject, currentOrg } = useApp();
+  const path = useProjectPath();
+  const invalidate = useInvalidate();
+  const q = useProjectQuery(['error', id], (pid) => api.getError(pid, id), { keepPrevious: false });
+  const { days, counts, ready } = useDailyCounts();
+  const [at, setAt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const people = usePeople((q.data?.events ?? []).map((e) => e.distinct_id));
+
+  if (q.isError) return <SheetContent className="max-w-2xl"><SheetHeader title="Error" /><ErrorState error={q.error} onRetry={q.refetch} /></SheetContent>;
+  if (!q.data) return <SheetContent className="max-w-2xl"><SheetHeader title="Loading…" /><SkeletonRows /></SheetContent>;
+
+  const { issue, events } = q.data;
+  const ev = events[at];
+  const daily = counts.get(issue.id);
+  const releases = [...new Set([issue.release, ...events.map((e) => e.release)].filter(Boolean))];
+  const flags = Object.entries(issue.flag_correlation ?? {});
+
+  const setStatus = async (status: Status) => {
+    if (!currentProject) return;
+    const before = issue.status;
+    const apply = async (s: Status) => {
+      await api.updateErrorStatus(currentProject.id, issue.id, s);
+      invalidate('errors');
+      invalidate('error', id);
+    };
+    setSaving(true);
+    try {
+      await apply(status);
+      toast.success(status === 'open' ? 'Error reopened' : status === 'resolved' ? 'Error resolved' : 'Error ignored', {
+        action: { label: 'Undo', onClick: () => apply(before).catch((e) => toast.error(errorMessage(e))) },
+      });
+      onClose();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <SheetContent className="max-w-2xl">
+      <SheetHeader
+        title={issue.title || issue.type}
+        description={
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <StatusBadge status={issue.status} />
+            <span className="[overflow-wrap:anywhere]">{[issue.type, issue.culprit].filter(Boolean).join(' in ')}</span>
+          </span>
+        }
+      />
+      <SheetBody>
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
+          <Fact name="Times" value={issue.occurrences.toLocaleString('en-US')} />
+          <Fact name="People" value={issue.affected_users.toLocaleString('en-US')} />
+          <Fact name="First seen" value={formatRelativeTime(issue.first_seen_at)} title={formatDateTime(issue.first_seen_at)} />
+          <Fact name="Last seen" value={formatRelativeTime(issue.last_seen_at)} title={formatDateTime(issue.last_seen_at)} />
+        </dl>
+        {ready && daily && (
+          <TimeChart
+            className="mt-4"
+            label="Times it happened each day"
+            kind="bar"
+            height={130}
+            labels={days.map((d) => formatBucket(d))}
+            tooltipLabels={days.map((d) => formatBucket(d, true))}
+            series={[{ key: 'times', name: 'Times', values: daily }]}
+          />
+        )}
+        {releases.length > 0 && (
+          <p className="mt-4 text-sm"><span className="text-muted">{releases.length === 1 ? 'Release' : 'Releases'}</span> {releases.join(', ')}</p>
+        )}
+
+        {flags.length > 0 && (
+          <>
+            <SectionTitle>Feature flags that were on</SectionTitle>
+            <p className="mb-2 text-sm text-muted">What each person who hit this had{events.length < issue.occurrences && `, in the latest ${events.length}`}. A flag near 100% is worth a look.</p>
+            <ul className="divide-y divide-border rounded-lg border border-border">
+              {flags.flatMap(([key, variants]) =>
+                Object.entries(variants).sort((a, b) => b[1] - a[1]).map(([variant, n]) => (
+                  <li key={`${key}:${variant}`} className="flex items-center gap-3 px-3 py-2 text-sm">
+                    <Link to={path(`flags/${encodeURIComponent(key)}`)} className="link min-w-0 flex-1 truncate">{key}</Link>
+                    {variant !== 'true' && <Badge>{variant === 'false' ? 'Off' : variant}</Badge>}
+                    <span aria-hidden="true" className="h-1.5 w-20 overflow-hidden rounded-full bg-secondary"><span className="block h-full bg-primary" style={{ width: `${(n / Math.max(1, events.length)) * 100}%` }} /></span>
+                    <span className="w-10 text-right text-xs tabular-nums">{Math.round((n / Math.max(1, events.length)) * 100)}%</span>
+                  </li>
+                ))
+              )}
+            </ul>
+          </>
+        )}
+
+        {ev && (
+          <>
+            <SectionTitle
+              action={
+                events.length > 1 && (
+                  <span className="flex items-center gap-1 text-xs tabular-nums text-muted">
+                    <Button variant="ghost" size="icon" title="Newer" disabled={at === 0} onClick={() => setAt((i) => i - 1)}><ChevronLeft className="h-4 w-4" /></Button>
+                    {at + 1} of {events.length}
+                    <Button variant="ghost" size="icon" title="Older" disabled={at === events.length - 1} onClick={() => setAt((i) => i + 1)}><ChevronRight className="h-4 w-4" /></Button>
+                  </span>
+                )
+              }
+            >
+              {at === 0 ? 'Latest time it happened' : 'One time it happened'}
+            </SectionTitle>
+            {ev.replay_id && (
+              <Button asChild className="mb-4 w-full">
+                <Link to={path(`replays/${ev.replay_id}?at=${new Date(ev.timestamp).getTime()}`)}><CirclePlay className="h-4 w-4" /> Watch it happen in the session replay</Link>
+              </Button>
             )}
-          </Card>
+            <Occurrence ev={ev} person={people.get(ev.distinct_id)} />
+          </>
+        )}
+      </SheetBody>
+      {currentOrg?.role !== 'viewer' && (
+        <SheetFooter>
+          {issue.status === 'open' ? (
+            <>
+              <Button variant="secondary" disabled={saving} onClick={() => setStatus('ignored')}>Ignore</Button>
+              <Button disabled={saving} onClick={() => setStatus('resolved')}>Resolve</Button>
+            </>
+          ) : (
+            <Button disabled={saving} onClick={() => setStatus('open')}>Reopen</Button>
+          )}
+        </SheetFooter>
+      )}
+    </SheetContent>
+  );
+}
+
+function Fact({ name, value, title }: { name: string; value: string; title?: string }) {
+  return (
+    <div title={title}>
+      <dt className="text-xs text-muted">{name}</dt>
+      <dd className="mt-0.5 text-base font-semibold tabular-nums">{value}</dd>
+    </div>
+  );
+}
+
+function Occurrence({ ev, person }: { ev: ErrorEvent; person?: Parameters<typeof Who>[0]['person'] }) {
+  const path = useProjectPath();
+  return (
+    <>
+      <PropertyTable
+        rows={[
+          { name: 'When', value: ev.timestamp, show: `${formatDateTime(ev.timestamp)} (${formatRelativeTime(ev.timestamp)})` },
+          { name: 'Person', value: ev.distinct_id, show: person ? <Link to={path(`persons/${person.id}`)} className="link">{person.name}</Link> : <Who distinctId={ev.distinct_id} /> },
+          { name: 'Page', value: ev.url },
+          { name: 'Browser', value: [ev.browser, ev.os].filter(Boolean).join(', ') },
+          { name: 'Release', value: ev.release },
+        ].filter((r) => r.name === 'Person' || r.value)}
+      />
+      {(ev.stack_trace || (ev.frames?.length ?? 0) > 0) && <Stack ev={ev} />}
+    </>
+  );
+}
+
+const isLibrary = (f: ErrorFrame) => /node_modules|^webpack|^internal|^chrome-extension/.test(f.filename);
+
+/** The calls that led to the error, with runs of library code folded away. */
+function Stack({ ev }: { ev: ErrorEvent }) {
+  const frames = ev.frames ?? [];
+  const [all, setAll] = useState(false);
+  const [raw, setRaw] = useState(frames.length === 0);
+  const hidden = frames.filter(isLibrary).length;
+  const shown = all || hidden === frames.length ? frames : frames.filter((f) => !isLibrary(f));
+
+  return (
+    <>
+      <SectionTitle
+        action={
+          <span className="flex items-center gap-1">
+            {frames.length > 0 && ev.stack_trace && <Button variant="ghost" size="sm" onClick={() => setRaw((v) => !v)}>{raw ? 'Show as a list' : 'Show as text'}</Button>}
+            {!raw && <CopyButton text={ev.stack_trace || frames.map((f) => `at ${f.function} (${f.filename}:${f.line}:${f.col})`).join('\n')} label="Copy" showText />}
+          </span>
+        }
+      >
+        Stack trace
+      </SectionTitle>
+      {raw ? (
+        <CodeBlock code={ev.stack_trace} file="Stack trace" />
+      ) : (
+        <ol className="divide-y divide-border rounded-lg border border-border">
+          {shown.map((f, i) => (
+            <li key={i} className={cn('px-3 py-2 text-sm', isLibrary(f) && 'text-muted')}>
+              <code className="block [overflow-wrap:anywhere]">{f.function || 'anonymous function'}</code>
+              <code className="mt-0.5 block text-xs text-muted [overflow-wrap:anywhere]">{f.filename}:{f.line}{f.col ? `:${f.col}` : ''}</code>
+            </li>
+          ))}
+          {hidden > 0 && hidden < frames.length && (
+            <li>
+              <button type="button" onClick={() => setAll((v) => !v)} className="w-full px-3 py-2 text-left text-xs text-accent hover:bg-surface-elevated">
+                {all ? 'Hide library code' : `Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'} from libraries`}
+              </button>
+            </li>
+          )}
+        </ol>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Source maps
+
+function SourceMaps() {
+  const { currentOrg } = useApp();
+  const [release, setRelease] = useUrlState<string>('release', '');
+  const [uploading, setUploading] = useState(false);
+  const q = useProjectQuery(['source-maps', release], (pid) => api.listSourceMaps(pid, release));
+  const maps = q.data?.source_maps ?? [];
+  const add = currentOrg?.role !== 'viewer' && <Button onClick={() => setUploading(true)}><Upload className="h-4 w-4" /> Upload a source map</Button>;
+
+  return (
+    <>
+      {(maps.length > 0 || release) && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <SearchInput label="Search by release" value={release} onChange={setRelease} />
+          {add}
         </div>
       )}
+      <Card className="overflow-hidden">
+        {q.isError && !q.data ? (
+          <ErrorState error={q.error} onRetry={q.refetch} />
+        ) : !q.data ? (
+          <SkeletonRows rows={3} />
+        ) : maps.length === 0 ? (
+          release ? (
+            <EmptyState title="No source map for this release" />
+          ) : (
+            <EmptyState title="No source maps yet" description="Upload the .map files of your build, and stack traces show your own files and lines rather than the minified ones." action={add} />
+          )
+        ) : (
+          <table className="w-full table-fixed text-sm">
+            <thead className="table-head">
+              <tr>
+                <th className="px-4 py-2.5 font-medium">File</th>
+                <th className="px-4 py-2.5 font-medium">Release</th>
+                <th className="hidden w-28 px-4 py-2.5 text-right font-medium sm:table-cell">Size</th>
+                <th className="hidden w-32 px-4 py-2.5 text-right font-medium sm:table-cell">Uploaded</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {maps.map((m) => (
+                <tr key={m.id}>
+                  <td className="truncate px-4 py-2.5 font-medium" title={m.filename}>{m.filename}</td>
+                  <td className="truncate px-4 py-2.5 text-muted">{m.release}</td>
+                  <td className="hidden px-4 py-2.5 text-right tabular-nums text-muted sm:table-cell">{(m.size_bytes / 1024).toLocaleString('en-US', { maximumFractionDigits: 1 })} KB</td>
+                  <td className="hidden px-4 py-2.5 text-right text-xs text-muted sm:table-cell" title={formatDateTime(m.created_at)}>{formatDate(m.created_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+      <Dialog open={uploading} onOpenChange={setUploading}>{uploading && <UploadDialog onDone={() => setUploading(false)} />}</Dialog>
+    </>
+  );
+}
 
-      <Dialog open={Boolean(selected)} onOpenChange={(o) => !o && setSelected(null)}>
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-          {selected && (
-            <>
-              <DialogHeader>
-                <DialogTitle className="text-sm">{selected.issue.type}: {selected.issue.title}</DialogTitle>
-              </DialogHeader>
-              <div className="space-y-4 text-xs">
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="secondary" onClick={() => setIssueStatus(selected.issue.id, 'resolved')}>
-                    <CheckCircle2 className="h-3.5 w-3.5 text-positive" /> Resolve
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => setIssueStatus(selected.issue.id, 'ignored')}>
-                    <EyeOff className="h-3.5 w-3.5" /> Ignore
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => setIssueStatus(selected.issue.id, 'open')}>
-                    <RotateCcw className="h-3.5 w-3.5" /> Reopen
-                  </Button>
-                </div>
+function UploadDialog({ onDone }: { onDone: () => void }) {
+  const { currentProject } = useApp();
+  const invalidate = useInvalidate();
+  const [release, setRelease] = useState('');
+  const [filename, setFilename] = useState('');
+  const [content, setContent] = useState('');
+  const [paste, setPaste] = useState(false);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
-                {selected.issue.flag_correlation && Object.keys(selected.issue.flag_correlation).length > 0 && (
-                  <Card className="p-3 space-y-1.5">
-                    <div className="text-[10px] uppercase text-subtle">Active Feature Flag Correlation</div>
-                    {Object.entries(selected.issue.flag_correlation).map(([fk, variants]) => (
-                      <div key={fk} className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                        <span className="text-foreground">{fk}:</span>
-                        {Object.entries(variants).map(([v, cnt]) => (
-                          <Badge key={v} variant="primary">{v} ({cnt}x)</Badge>
-                        ))}
-                      </div>
-                    ))}
-                  </Card>
-                )}
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!currentProject) return;
+    setSaving(true);
+    setError('');
+    try {
+      await api.uploadSourceMap(currentProject.id, { release: release.trim(), filename: filename.trim(), content });
+      invalidate('source-maps');
+      toast.success('Source map uploaded');
+      onDone();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
 
-                {selected.events.slice(0, 5).map((ev) => (
-                  <div key={ev.id} className="rounded border border-border bg-background p-3 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-subtle">
-                      <span>{ev.browser} / {ev.os} · {ev.distinct_id || 'anon'} · release {ev.release || '—'}</span>
-                      <div className="flex items-center gap-2">
-                        {ev.replay_id && (
-                          <Link
-                            to={`/app/replays?replay_id=${encodeURIComponent(ev.replay_id)}`}
-                            className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/20"
-                          >
-                            <PlaySquare className="h-3 w-3" /> Watch Replay
-                          </Link>
-                        )}
-                        <span>{new Date(ev.timestamp).toLocaleString()}</span>
-                      </div>
-                    </div>
-
-                    {ev.frames && ev.frames.length > 0 && (
-                      <div className="space-y-1 rounded border border-border/70 bg-surface p-2 font-mono text-[10px]">
-                        <div className="text-[9px] uppercase tracking-wide text-subtle">Stack Frames</div>
-                        {ev.frames.map((fr, idx) => (
-                          <div key={idx} className="flex items-center justify-between gap-2">
-                            <span className="truncate text-foreground">{fr.function || '<anonymous>'}</span>
-                            <span className="shrink-0 text-primary">
-                              {fr.filename}:{fr.line}{fr.col ? `:${fr.col}` : ''}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {ev.stack_trace && (
-                      <pre className="overflow-x-auto font-mono text-[10px] text-muted">{ev.stack_trace}</pre>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
-    </div>
+  return (
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>Upload a source map</DialogTitle>
+        <DialogDescription>It is used for errors of the same release.</DialogDescription>
+      </DialogHeader>
+      <form onSubmit={submit} className="space-y-4">
+        {paste ? (
+          <Field label="Contents of the file">
+            <Textarea rows={6} value={content} onChange={(e) => setContent(e.target.value)} required className="font-mono text-xs" />
+          </Field>
+        ) : (
+          <Field label="File">
+            <input
+              type="file"
+              accept=".map,.json,application/json"
+              required
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                if (!filename.trim()) setFilename(file.name);
+                setContent(await file.text());
+              }}
+              className="block w-full text-sm text-muted file:mr-3 file:h-9 file:cursor-pointer file:rounded-lg file:border file:border-solid file:border-border-strong file:bg-surface file:px-3.5 file:text-sm file:font-medium file:text-foreground"
+            />
+          </Field>
+        )}
+        <button type="button" className="link text-xs" onClick={() => { setPaste((v) => !v); setContent(''); }}>{paste ? 'Choose a file instead' : 'Paste its contents instead'}</button>
+        <Field label="Release" hint="The same text you give the script as data-release"><Input value={release} onChange={(e) => setRelease(e.target.value)} placeholder="web@4.12.0" required /></Field>
+        <Field label="File name"><Input value={filename} onChange={(e) => setFilename(e.target.value)} placeholder="app.min.js.map" required /></Field>
+        {error && <p role="alert" className="text-sm text-negative">{error}</p>}
+        <div className="flex justify-end gap-2 pt-1">
+          <Button type="button" variant="secondary" onClick={onDone}>Cancel</Button>
+          <Button type="submit" disabled={saving || !content.trim()}>{saving ? 'Uploading…' : 'Upload'}</Button>
+        </div>
+      </form>
+    </DialogContent>
   );
 }

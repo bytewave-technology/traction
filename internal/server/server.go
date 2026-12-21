@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/traction-analytics/traction/internal/auth"
@@ -45,6 +46,7 @@ type Server struct {
 	webFS       fs.FS
 	mux         *http.ServeMux
 	stopBg      chan struct{}
+	demoMu      sync.Mutex
 }
 
 func New(
@@ -117,7 +119,7 @@ func (s *Server) Close() {
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.securityHeaders(s.proxyHostGuard(s.mux))
+	return s.securityHeaders(s.proxyHostGuard(compress(s.mux)))
 }
 
 func (s *Server) proxyHostGuard(next http.Handler) http.Handler {
@@ -252,6 +254,7 @@ func (s *Server) registerRoutes() {
 	// Projects
 	s.mux.HandleFunc("GET /api/orgs/{orgId}/projects", s.requireAuth(s.handleListProjects))
 	s.mux.HandleFunc("POST /api/orgs/{orgId}/projects", s.requireAuth(s.handleCreateProject))
+	s.mux.HandleFunc("POST /api/orgs/{orgId}/demo-project", s.requireAuth(s.handleCreateDemoProject))
 	s.mux.HandleFunc("PATCH /api/projects/{projectId}", s.requireAuth(s.handleUpdateProject))
 	s.mux.HandleFunc("POST /api/projects/{projectId}/rotate-keys", s.requireAuth(s.handleRotateProjectKeys))
 	s.mux.HandleFunc("DELETE /api/projects/{projectId}", s.requireAuth(s.handleDeleteProject))
@@ -411,6 +414,14 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A page left open across an upgrade asks for scripts that are gone, and a
+	// development build has no SDK packages: say so, instead of answering with a
+	// page.
+	if strings.HasPrefix(clean, "assets/") || strings.HasPrefix(clean, "sdk/") {
+		http.NotFound(w, r)
+		return
+	}
+
 	indexBytes, err := fs.ReadFile(s.webFS, "index.html")
 	if err != nil {
 		http.NotFound(w, r)
@@ -525,7 +536,9 @@ func handleStoreErr(w http.ResponseWriter, err error) {
 }
 
 // parseTimeRange reads a range ending now: "24h", "7d", "12w", "6m" (months),
-// "1y", "mtd" (this month) or "ytd". Anything else is the last 30 days.
+// "1y", "mtd" (this month) or "ytd". Anything else is the last 30 days. Ranges
+// of days start at midnight UTC and include today: "7d" is today and the six
+// days before it, so a chart has no partial first day.
 func parseTimeRange(rangeStr string) (time.Time, time.Time) {
 	end := time.Now().UTC()
 	r := strings.ToLower(strings.TrimSpace(rangeStr))
@@ -542,17 +555,21 @@ func parseTimeRange(rangeStr string) (time.Time, time.Time) {
 			case "h":
 				return end.Add(-time.Duration(n) * time.Hour), end
 			case "d":
-				return end.AddDate(0, 0, -n), end
+				return midnight(end.AddDate(0, 0, 1-n)), end
 			case "w":
-				return end.AddDate(0, 0, -7*n), end
+				return midnight(end.AddDate(0, 0, 1-7*n)), end
 			case "m":
-				return end.AddDate(0, -n, 0), end
+				return midnight(end.AddDate(0, -n, 1)), end
 			case "y":
-				return end.AddDate(-n, 0, 0), end
+				return midnight(end.AddDate(-n, 0, 1)), end
 			}
 		}
 	}
-	return end.AddDate(0, 0, -30), end
+	return midnight(end.AddDate(0, 0, -29)), end
+}
+
+func midnight(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 var rangeRe = regexp.MustCompile(`^(\d+)([hdwmy])$`)

@@ -1,196 +1,110 @@
 import { Plus, X } from 'lucide-react';
-import type { Cohort, FilterOperator, FilterSource, GroupType, PropertyFilter } from '@/lib/api';
+import type { FilterOperator, FilterSource, PropertyFilter } from '@/lib/api';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Input, Select } from '@/components/ui/input';
+import { BUILT_IN_PROPERTIES, capital, CohortPicker, PickOrType, useCohorts, useGroupTypes, usePropertyNames } from './fields';
 
-const selectCls = 'h-8 rounded border border-border bg-surface px-2 text-xs';
-
-const VALUE_OPERATORS: { id: FilterOperator; label: string }[] = [
-  { id: 'equals', label: 'equals' },
-  { id: 'not_equals', label: 'not equals' },
+const OPERATORS: { id: FilterOperator; label: string }[] = [
+  { id: 'equals', label: 'is' },
+  { id: 'not_equals', label: 'is not' },
   { id: 'contains', label: 'contains' },
   { id: 'not_contains', label: 'does not contain' },
+  { id: 'gt', label: 'is more than' },
+  { id: 'gte', label: 'is at least' },
+  { id: 'lt', label: 'is less than' },
+  { id: 'lte', label: 'is at most' },
+  { id: 'exists', label: 'is set' },
+  { id: 'not_exists', label: 'is not set' },
   { id: 'regex', label: 'matches regex' },
   { id: 'not_regex', label: 'does not match regex' },
-  { id: 'gt', label: '>' },
-  { id: 'gte', label: '>=' },
-  { id: 'lt', label: '<' },
-  { id: 'lte', label: '<=' },
-  { id: 'exists', label: 'exists' },
-  { id: 'not_exists', label: 'does not exist' },
 ];
 
-const COHORT_OPERATORS: { id: FilterOperator; label: string }[] = [
-  { id: 'in', label: 'in cohort' },
-  { id: 'not_in', label: 'not in cohort' },
-];
+/** Keeps only the events that match every row. */
+export function PropertyFiltersEditor({ filters, onChange }: { filters: PropertyFilter[]; onChange: (next: PropertyFilter[]) => void }) {
+  const properties = usePropertyNames();
+  const groupTypes = useGroupTypes();
+  const cohorts = useCohorts();
 
-interface PropertyFiltersEditorProps {
-  filters: PropertyFilter[];
-  onChange: (next: PropertyFilter[]) => void;
-  cohorts?: Cohort[];
-  groupTypes?: GroupType[];
-  label?: string;
-}
+  const update = (at: number, patch: Partial<PropertyFilter>) => onChange(filters.map((f, i) => (i === at ? { ...f, ...patch } : f)));
 
-export function PropertyFiltersEditor({
-  filters,
-  onChange,
-  cohorts = [],
-  groupTypes = [],
-  label = 'Filters',
-}: PropertyFiltersEditorProps) {
-  const update = (idx: number, patch: Partial<PropertyFilter>) => {
-    onChange(filters.map((f, i) => (i === idx ? { ...f, ...patch } : f)));
-  };
-
-  const changeSource = (idx: number, source: FilterSource) => {
+  const setSource = (at: number, source: FilterSource) => {
     if (source === 'cohort') {
-      update(idx, {
-        source,
-        property: 'cohort',
-        operator: 'in',
-        value: cohorts[0]?.id ?? '',
-        group_type: undefined,
-      });
-    } else if (source === 'group') {
-      update(idx, {
-        source,
-        property: filters[idx].property === 'cohort' ? '' : filters[idx].property,
-        operator: ['in', 'not_in'].includes(filters[idx].operator) ? 'equals' : filters[idx].operator,
-        group_type: filters[idx].group_type || groupTypes[0]?.group_type || '',
-      });
-    } else {
-      update(idx, {
-        source,
-        property: filters[idx].property === 'cohort' ? '' : filters[idx].property,
-        operator: ['in', 'not_in'].includes(filters[idx].operator) ? 'equals' : filters[idx].operator,
-        group_type: undefined,
-      });
+      return update(at, { source, property: 'cohort', operator: 'in', value: cohorts[0]?.id ?? '', group_type: undefined });
     }
-  };
-
-  const add = () => {
-    onChange([
-      ...filters,
-      { source: 'event', property: '', operator: 'equals', value: '' },
-    ]);
-  };
-
-  const remove = (idx: number) => {
-    onChange(filters.filter((_, i) => i !== idx));
+    const wasCohort = filters[at].source === 'cohort';
+    update(at, {
+      source,
+      property: '',
+      operator: wasCohort ? 'equals' : filters[at].operator,
+      value: wasCohort ? '' : filters[at].value,
+      group_type: source === 'group' ? (groupTypes[0]?.group_type ?? '') : undefined,
+    });
   };
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-2">
-        <span className="text-[11px] font-medium text-muted">{label}</span>
-        <Button variant="ghost" size="sm" onClick={add} className="h-7 px-2 text-xs">
-          <Plus className="h-3 w-3" /> Add filter
-        </Button>
-      </div>
-
-      {filters.length > 0 && (
-        <div className="space-y-1.5">
-          {filters.map((f, idx) => {
-            const source = (f.source ?? 'event') as FilterSource;
-            const isCohort = source === 'cohort';
-            const hideValue = f.operator === 'exists' || f.operator === 'not_exists';
-            return (
-              <div key={idx} className="flex flex-wrap items-center gap-1.5">
-                <select
-                  value={source}
-                  onChange={(e) => changeSource(idx, e.target.value as FilterSource)}
-                  className={selectCls}
-                >
-                  <option value="event">Event</option>
-                  <option value="person">Person</option>
-                  <option value="group">Group</option>
-                  <option value="cohort">Cohort</option>
-                </select>
-
-                {source === 'group' && (
-                  groupTypes.length > 0 ? (
-                    <select
-                      value={f.group_type ?? ''}
-                      onChange={(e) => update(idx, { group_type: e.target.value })}
-                      className={selectCls}
-                    >
-                      <option value="">group type…</option>
-                      {groupTypes.map((g) => (
-                        <option key={g.group_type} value={g.group_type}>
-                          {g.group_type}
-                        </option>
-                      ))}
-                    </select>
+    <div>
+      <div className="mb-1.5 text-xs font-medium">Only count events where</div>
+      {filters.map((f, i) => {
+        const source = f.source ?? 'event';
+        const known = (source === 'person' ? properties.person : source === 'event' ? properties.event : []).map((p) => ({ value: p, label: p }));
+        return (
+          <div key={i} className="mb-2 flex items-start gap-1">
+            <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+              <Select aria-label="What to look at" value={source} className="sm:w-28" onChange={(e) => setSource(i, e.target.value as FilterSource)}>
+                <option value="event">Event</option>
+                <option value="person">Person</option>
+                {(groupTypes.length > 0 || source === 'group') && <option value="group">Group</option>}
+                {(cohorts.length > 0 || source === 'cohort') && <option value="cohort">Cohort</option>}
+              </Select>
+              {source === 'group' && (
+                <Select aria-label="Group type" value={f.group_type ?? ''} className="sm:w-36" onChange={(e) => update(i, { group_type: e.target.value })}>
+                  {!f.group_type && <option value="">Choose…</option>}
+                  {groupTypes.map((g) => <option key={g.group_type} value={g.group_type}>{capital(g.group_type)}</option>)}
+                </Select>
+              )}
+              {source === 'cohort' ? (
+                <>
+                  <Select aria-label="Condition" value={f.operator} className="sm:w-32" onChange={(e) => update(i, { operator: e.target.value as FilterOperator })}>
+                    <option value="in">is in</option>
+                    <option value="not_in">is not in</option>
+                  </Select>
+                  <div className="col-span-2 sm:w-52">
+                    <CohortPicker empty="Choose a cohort…" value={String(f.value ?? '')} onChange={(value) => update(i, { value })} />
+                  </div>
+                </>
+              ) : (
+                <>
+                  {source === 'group' ? (
+                    <Input aria-label="Property" value={f.property} placeholder="Property" className="sm:w-44" onChange={(e) => update(i, { property: e.target.value })} />
                   ) : (
-                    <Input
-                      value={f.group_type ?? ''}
-                      onChange={(e) => update(idx, { group_type: e.target.value })}
-                      placeholder="group type"
-                      className="h-8 w-28 font-mono text-xs"
+                    <PickOrType
+                      label="Property"
+                      value={f.property}
+                      onChange={(property) => update(i, { property })}
+                      placeholder="Property…"
+                      other="Type a property…"
+                      className="sm:w-44"
+                      groups={source === 'event' ? [{ label: 'Visit', options: BUILT_IN_PROPERTIES }, { label: 'Event', options: known }] : [{ options: known }]}
                     />
-                  )
-                )}
-
-                {!isCohort && (
-                  <Input
-                    value={f.property}
-                    onChange={(e) => update(idx, { property: e.target.value })}
-                    placeholder={source === 'person' ? 'email' : 'country or prop'}
-                    className="h-8 w-36 font-mono text-xs"
-                  />
-                )}
-
-                <select
-                  value={f.operator}
-                  onChange={(e) => update(idx, { operator: e.target.value as FilterOperator })}
-                  className={selectCls}
-                >
-                  {(isCohort ? COHORT_OPERATORS : VALUE_OPERATORS).map((op) => (
-                    <option key={op.id} value={op.id}>
-                      {op.label}
-                    </option>
-                  ))}
-                </select>
-
-                {!hideValue && (
-                  isCohort && cohorts.length > 0 ? (
-                    <select
-                      value={String(f.value ?? '')}
-                      onChange={(e) => update(idx, { value: e.target.value })}
-                      className={selectCls}
-                    >
-                      <option value="">Select cohort…</option>
-                      {cohorts.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <Input
-                      value={String(f.value ?? '')}
-                      onChange={(e) => update(idx, { value: e.target.value })}
-                      placeholder={isCohort ? 'cohort_id' : 'value'}
-                      className="h-8 w-40 font-mono text-xs"
-                    />
-                  )
-                )}
-
-                <button
-                  type="button"
-                  aria-label="Remove filter"
-                  onClick={() => remove(idx)}
-                  className="rounded p-1 text-muted hover:text-foreground"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
+                  )}
+                  <Select aria-label="Condition" value={f.operator} className="sm:w-40" onChange={(e) => update(i, { operator: e.target.value as FilterOperator })}>
+                    {OPERATORS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                  </Select>
+                  {f.operator !== 'exists' && f.operator !== 'not_exists' && (
+                    <Input aria-label="Value" value={String(f.value ?? '')} placeholder="Value" className="sm:w-44" onChange={(e) => update(i, { value: e.target.value })} />
+                  )}
+                </>
+              )}
+            </div>
+            <Button variant="ghost" size="icon" title="Remove this filter" className="mt-0.5" onClick={() => onChange(filters.filter((_, x) => x !== i))}>
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        );
+      })}
+      <Button variant="secondary" size="sm" onClick={() => onChange([...filters, { source: 'event', property: '', operator: 'equals', value: '' }])}>
+        <Plus className="h-3.5 w-3.5" /> Add filter
+      </Button>
     </div>
   );
 }

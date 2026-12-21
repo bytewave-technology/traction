@@ -236,14 +236,22 @@ func (s *SQLiteStore) UpdateDashboard(ctx context.Context, d *store.Dashboard) e
 }
 
 func (s *SQLiteStore) DeleteDashboard(ctx context.Context, projectID, dashID string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM dashboards WHERE project_id = ? AND id = ?`, projectID, dashID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM dashboards WHERE project_id = ? AND id = ?`, projectID, dashID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return store.ErrNotFound
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM insights WHERE project_id = ? AND dashboard_id = ?`, projectID, dashID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) GetInsight(ctx context.Context, projectID, insightID string) (*store.Insight, error) {
@@ -386,6 +394,25 @@ func emptyFunnel(steps []string) *store.FunnelReport {
 	return &store.FunnelReport{Steps: res}
 }
 
+func (s *SQLiteStore) recordedSessions(ctx context.Context, projectID string, start, end time.Time) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT session_id FROM replays WHERE project_id = ? AND ended_at >= ? AND started_at <= ?`,
+		projectID, start.UTC().UnixMilli(), end.UTC().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) QueryFunnel(ctx context.Context, q store.FunnelQuery) (*store.FunnelBreakdownReport, error) {
 	if len(q.Steps) == 0 {
 		return &store.FunnelBreakdownReport{Overall: &store.FunnelReport{Steps: []store.FunnelStepResult{}}}, nil
@@ -483,11 +510,17 @@ func (s *SQLiteStore) QueryFunnel(ctx context.Context, q store.FunnelQuery) (*st
 		return nil, err
 	}
 
+	// Where people stopped is only worth telling for visits that can be watched.
+	recorded, err := s.recordedSessions(ctx, q.ProjectID, q.Start, q.End)
+	if err != nil {
+		return nil, err
+	}
+
 	windowMs := q.WindowSeconds * 1000
 	compute := func(subset map[string][]evRow) (*store.FunnelReport, map[int][]string) {
 		counts := make([]int64, len(q.Steps))
 		durations := make([][]float64, len(q.Steps))
-		dropOffs := map[int][]string{}
+		stopped := map[int][]evRow{}
 
 		for _, evs := range subset {
 			if q.OrderMode == "any" {
@@ -519,30 +552,46 @@ func (s *SQLiteStore) QueryFunnel(ctx context.Context, q store.FunnelQuery) (*st
 				continue
 			}
 
-			stepIdx := 0
-			var firstTs, prevTs int64
-			lastSess := ""
+			// chains[i] is the latest way this actor reached step i, and best the
+			// furthest one. Every first step can start a new chain, so an old visit
+			// outside the window doesn't hide a later one that converted.
+			chains := make([][]evRow, len(q.Steps))
+			var best []evRow
 			for _, ev := range evs {
-				if stepIdx >= len(q.Steps) {
-					break
-				}
-				if ev.name == q.Steps[stepIdx] {
-					if stepIdx == 0 {
-						firstTs = ev.ts
-					} else if windowMs > 0 && ev.ts-firstTs > windowMs {
+				for i := len(q.Steps) - 1; i >= 0; i-- {
+					if ev.name != q.Steps[i] {
 						continue
 					}
-					counts[stepIdx]++
-					if stepIdx > 0 {
-						durations[stepIdx] = append(durations[stepIdx], float64(ev.ts-prevTs)/1000.0)
+					if i == 0 {
+						chains[0] = []evRow{ev}
+					} else if prev := chains[i-1]; prev == nil || windowMs > 0 && ev.ts-prev[0].ts > windowMs {
+						continue
+					} else {
+						chains[i] = append(prev[:i:i], ev)
 					}
-					prevTs = ev.ts
-					lastSess = ev.sessionID
-					stepIdx++
+					if len(chains[i]) > len(best) {
+						best = chains[i]
+					}
+				}
+				if len(best) == len(q.Steps) {
+					break
 				}
 			}
-			if stepIdx > 0 && stepIdx < len(q.Steps) && lastSess != "" && len(dropOffs[stepIdx]) < 20 {
-				dropOffs[stepIdx] = append(dropOffs[stepIdx], lastSess)
+			for i := range best {
+				counts[i]++
+				if i > 0 {
+					durations[i] = append(durations[i], float64(best[i].ts-best[i-1].ts)/1000.0)
+				}
+			}
+			if n := len(best); n > 0 && n < len(q.Steps) && recorded[best[n-1].sessionID] {
+				stopped[n] = append(stopped[n], best[n-1])
+			}
+		}
+		dropOffs := map[int][]string{}
+		for step, evs := range stopped {
+			sort.Slice(evs, func(i, j int) bool { return evs[i].ts > evs[j].ts })
+			for _, ev := range evs[:min(len(evs), 20)] {
+				dropOffs[step] = append(dropOffs[step], ev.sessionID)
 			}
 		}
 

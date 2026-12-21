@@ -50,6 +50,9 @@ func (h *Handler) resolveKey(r *http.Request, bodyKey string) (*store.APIKeyCont
 		if err != nil {
 			return nil, err
 		}
+		if akc.Project.IsDemo { // sample data stays as it was seeded
+			return nil, store.ErrForbidden
+		}
 		h.keyCacheMu.Lock()
 		h.keyCache[key] = akc
 		h.keyCacheMu.Unlock()

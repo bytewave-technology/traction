@@ -1,3 +1,5 @@
+'use client';
+
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 export interface FlagDetail {
@@ -6,6 +8,7 @@ export interface FlagDetail {
   value: unknown;
   payload?: unknown;
   version?: number;
+  reason?: string;
   type?: string;
 }
 
@@ -55,25 +58,55 @@ interface BrowserTraction {
   identify: (id: string, props?: Record<string, unknown>) => void;
   alias: (aliasId: string) => void;
   group: (type: string, key: string, traits?: Record<string, unknown>) => void;
-  reset?: () => void;
-  register?: (props: Record<string, unknown>) => void;
-  opt_out_capturing?: () => void;
-  opt_in_capturing?: () => void;
-  onFeatureFlags?: (cb: (flags: Record<string, boolean>, details: Record<string, FlagDetail>) => void) => () => void;
+  reset: () => void;
+  register: (props: Record<string, unknown>) => void;
+  opt_out_capturing: () => void;
+  opt_in_capturing: () => void;
+  onFeatureFlags: (cb: (flags: Record<string, boolean>, details: Record<string, FlagDetail>) => void) => () => void;
   captureException: (err: Error | string, ctx?: Record<string, unknown>) => void;
   reloadFlags: () => Promise<Record<string, boolean>>;
-  getFlags: () => Record<string, boolean>;
 }
 
-function getWinTraction(): BrowserTraction | undefined {
-  if (typeof window === 'undefined') return undefined;
-  return (window as unknown as { traction?: BrowserTraction }).traction;
+// Calls made before the script arrives wait here, so none is lost.
+let loaded: BrowserTraction | null = null;
+let waiting: ((t: BrowserTraction) => void)[] = [];
+
+function withTraction(fn: (t: BrowserTraction) => void) {
+  if (typeof window === 'undefined') return;
+  if (loaded) fn(loaded);
+  else if (waiting.length < 200) waiting.push(fn);
+}
+
+let loading: Promise<BrowserTraction> | null = null;
+
+/** Gets the browser script from the server, unless the page already has it. */
+function load(host: string): Promise<BrowserTraction> {
+  const present = () => (window as unknown as { traction?: BrowserTraction }).traction;
+  const now = present();
+  if (now) return Promise.resolve(now);
+  loading ??= new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = `${host}/sdk.js`;
+    el.async = true;
+    el.onload = () => {
+      const t = present();
+      if (t) resolve(t);
+      else reject(new Error('Traction did not start'));
+    };
+    el.onerror = () => {
+      loading = null;
+      reject(new Error(`Traction could not load ${el.src}`));
+    };
+    document.head.appendChild(el);
+  });
+  return loading;
 }
 
 /**
- * TractionProvider wraps your React or Next.js application.
- * Pass `bootstrapFlags` and `bootstrapDetails` from `bootstrapFromServer()`
- * to eliminate layout flicker on first paint.
+ * Wraps your app: loads Traction from `host`, counts pageviews and gives the
+ * hooks their flags. Pass `distinctId` once someone signs in; taking it away
+ * signs them out. Pass what `bootstrapFromServer()` returned to have the flags
+ * in the first paint.
  */
 export function TractionProvider({
   apiKey,
@@ -94,72 +127,67 @@ export function TractionProvider({
   const exposedRef = useRef<Set<string>>(new Set());
   const cleanHost = useMemo(() => host.replace(/\/+$/, ''), [host]);
 
-  const reloadFlags = useCallback(async () => {
-    try {
-      const res = await fetch(`${cleanHost}/ingest/flags`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Traction-Key': apiKey },
-        body: JSON.stringify({
-          public_write_key: apiKey,
-          distinct_id: distinctId || '',
-          properties: userProps || {},
-          groups: groups || {},
-        }),
-        credentials: 'omit',
-      });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        flags?: Record<string, boolean>;
-        flag_details?: Record<string, FlagDetail>;
-      };
-      if (data.flags) setFlags(data.flags);
-      if (data.flag_details) setFlagDetails(data.flag_details);
-    } finally {
-      setReady(true);
-    }
-  }, [cleanHost, apiKey, distinctId, userProps, groups]);
+  const identity = JSON.stringify([distinctId ?? null, userProps ?? null, groups ?? null]);
+  const sentIdentity = useRef<string | null>(null);
 
   useEffect(() => {
-    const wt = getWinTraction();
-    if (wt) {
-      let unsub: (() => void) | undefined;
-      if (typeof wt.onFeatureFlags === 'function') {
-        unsub = wt.onFeatureFlags((nextFlags, nextDetails) => {
+    let live = true;
+    let unsubscribe: (() => void) | undefined;
+    load(cleanHost)
+      .then((t) => {
+        if (!live) return;
+        t.init(apiKey, { host: cleanHost, persistence, autocapture, release, distinctId, userProps, groups, bootstrapFlags, bootstrapDetails });
+        sentIdentity.current = identity;
+        unsubscribe = t.onFeatureFlags((nextFlags, nextDetails) => {
           setFlags(nextFlags);
           setFlagDetails(nextDetails || {});
           setReady(true);
         });
-      }
-      // Single /ingest/flags call: wt.init triggers reloadFlags and notifies onFeatureFlags.
-      wt.init(apiKey, {
-        host: cleanHost,
-        persistence,
-        autocapture,
-        release,
-        bootstrapFlags,
-        bootstrapDetails,
-      });
-      if (typeof wt.onFeatureFlags !== 'function') {
-        void reloadFlags();
-      }
-      return () => {
-        unsub?.();
-      };
-    }
-    void reloadFlags();
+        loaded = t;
+        for (const fn of waiting.splice(0)) fn(t);
+      })
+      // Blocked or offline: the app goes on with the default of every flag.
+      .catch(() => live && setReady(true));
+    return () => {
+      live = false;
+      unsubscribe?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiKey, cleanHost]);
 
+  // Someone signed in or out, or their properties changed.
+  useEffect(() => {
+    if (sentIdentity.current === null || sentIdentity.current === identity) return;
+    const [before] = JSON.parse(sentIdentity.current) as [string | null];
+    sentIdentity.current = identity;
+    withTraction((t) => {
+      if (before && before !== distinctId) t.reset();
+      for (const [type, traits] of Object.entries(groups ?? {})) {
+        if (traits.group_key) t.group(type, String(traits.group_key), traits);
+      }
+      if (distinctId) t.identify(distinctId, userProps);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity]);
+
+  const reloadFlags = useCallback(
+    () => new Promise<void>((resolve) => withTraction((t) => void t.reloadFlags().then(() => resolve()))),
+    []
+  );
+
   const recordExposure = useCallback(
-    (flagKey: string, response: unknown, version = 0) => {
-      const key = `${distinctId || 'anon'}|${flagKey}|${String(response)}`;
+    (flagKey: string, response: unknown, version = 0, reason = '') => {
+      const key = `${distinctId || 'anon'}|${flagKey}|${String(response)}|${reason}`;
       if (exposedRef.current.has(key)) return;
       exposedRef.current.add(key);
-      getWinTraction()?.capture('$feature_flag_called', {
-        $feature_flag: flagKey,
-        $feature_flag_response: response,
-        $feature_flag_version: version,
-      });
+      withTraction((t) =>
+        t.capture('$feature_flag_called', {
+          $feature_flag: flagKey,
+          $feature_flag_response: response,
+          $feature_flag_version: version,
+          $feature_flag_reason: reason || undefined,
+        })
+      );
     },
     [distinctId]
   );
@@ -168,7 +196,7 @@ export function TractionProvider({
     (flagKey: string, defaultValue = false) => {
       const d = flagDetails[flagKey];
       if (d) {
-        recordExposure(flagKey, d.variant || d.enabled, d.version);
+        recordExposure(flagKey, d.variant || d.enabled, d.version, d.reason);
         return Boolean(d.enabled);
       }
       if (Object.prototype.hasOwnProperty.call(flags, flagKey)) {
@@ -184,7 +212,7 @@ export function TractionProvider({
     <T = unknown,>(flagKey: string, defaultValue?: T): T => {
       const d = flagDetails[flagKey];
       if (d) {
-        recordExposure(flagKey, d.variant || d.value, d.version);
+        recordExposure(flagKey, d.variant || d.value, d.version, d.reason);
         return (d.value !== undefined && d.value !== null ? d.value : d.variant) as T;
       }
       if (Object.prototype.hasOwnProperty.call(flags, flagKey)) {
@@ -209,18 +237,18 @@ export function TractionProvider({
       isFeatureEnabled,
       getFeatureFlag,
       getFeatureFlagPayload,
-      capture: (e, p) => getWinTraction()?.capture(e, p),
-      identify: (id, p) => getWinTraction()?.identify(id, p),
-      alias: (a) => getWinTraction()?.alias(a),
-      group: (t, k, tr) => getWinTraction()?.group(t, k, tr),
+      capture: (e, p) => withTraction((t) => t.capture(e, p)),
+      identify: (id, p) => withTraction((t) => t.identify(id, p)),
+      alias: (a) => withTraction((t) => t.alias(a)),
+      group: (type, key, traits) => withTraction((t) => t.group(type, key, traits)),
       reset: () => {
-        getWinTraction()?.reset?.();
+        withTraction((t) => t.reset());
         exposedRef.current.clear();
       },
-      register: (p) => getWinTraction()?.register?.(p),
-      optOut: () => getWinTraction()?.opt_out_capturing?.(),
-      optIn: () => getWinTraction()?.opt_in_capturing?.(),
-      captureException: (err, ctx) => getWinTraction()?.captureException(err, ctx),
+      register: (p) => withTraction((t) => t.register(p)),
+      optOut: () => withTraction((t) => t.opt_out_capturing()),
+      optIn: () => withTraction((t) => t.opt_in_capturing()),
+      captureException: (err, ctx) => withTraction((t) => t.captureException(err, ctx)),
       reloadFlags,
     }),
     [ready, flags, flagDetails, isFeatureEnabled, getFeatureFlag, getFeatureFlagPayload, reloadFlags]
@@ -278,41 +306,4 @@ export function FeatureGate({ flag, variant, fallback = null, children }: Featur
     return <>{ok ? children : fallback}</>;
   }
   return <>{isFeatureEnabled(flag, false) ? children : fallback}</>;
-}
-
-/**
- * Server-side helper (Next.js App Router / SSR / Remix) to pre-evaluate flags
- * and pass `{ bootstrapFlags, bootstrapDetails }` into `<TractionProvider>`.
- */
-export async function bootstrapFromServer(opts: {
-  apiKey: string;
-  host: string;
-  distinctId: string;
-  properties?: Record<string, unknown>;
-  groups?: Record<string, Record<string, unknown>>;
-}): Promise<TractionBootstrapData> {
-  const url = `${opts.host.replace(/\/+$/, '')}/ingest/flags`;
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Traction-Key': opts.apiKey },
-      body: JSON.stringify({
-        public_write_key: opts.apiKey,
-        distinct_id: opts.distinctId,
-        properties: opts.properties || {},
-        groups: opts.groups || {},
-      }),
-    });
-    if (!res.ok) return { bootstrapFlags: {}, bootstrapDetails: {} };
-    const data = (await res.json()) as {
-      flags?: Record<string, boolean>;
-      flag_details?: Record<string, FlagDetail>;
-    };
-    return {
-      bootstrapFlags: data.flags || {},
-      bootstrapDetails: data.flag_details || {},
-    };
-  } catch {
-    return { bootstrapFlags: {}, bootstrapDetails: {} };
-  }
 }

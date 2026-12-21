@@ -39,7 +39,8 @@
     release: "",
     surveysLoaded: false,
     surveys: [],
-    surveyShown: false
+    surveyShown: false,
+    started: false
   };
 
   function endpointFor(kind) {
@@ -290,14 +291,15 @@
     };
   }
 
-  function recordExposure(flagKey, resp, version) {
-    var key = getSessionId() + "|" + flagKey + "|" + String(resp);
+  function recordExposure(flagKey, resp, version, reason) {
+    var key = getSessionId() + "|" + flagKey + "|" + String(resp) + "|" + (reason || "");
     if (state.exposedFlags[key]) return;
     state.exposedFlags[key] = true;
     capture("$feature_flag_called", {
       $feature_flag: flagKey,
       $feature_flag_response: resp,
-      $feature_flag_version: version || 0
+      $feature_flag_version: version || 0,
+      $feature_flag_reason: reason
     });
   }
 
@@ -371,7 +373,11 @@
   }
 
   function identify(distinctId, props) {
-    if (!distinctId || state.optedOut) return;
+    if (setIdentity(distinctId, props)) reloadFlags();
+  }
+
+  function setIdentity(distinctId, props) {
+    if (!distinctId || state.optedOut) return false;
     var prevAnon = state.anonId || (state.persistence === "localStorage" ? getAnonId() : "");
     var merged = {};
     if (props && typeof props === "object") {
@@ -387,7 +393,7 @@
     }
     state.distinctId = String(distinctId);
     capture("$identify", merged);
-    reloadFlags();
+    return true;
   }
 
   function reset() {
@@ -436,7 +442,7 @@
   function isFeatureEnabled(flagKey, defaultValue) {
     var detail = state.flagDetails[flagKey];
     if (detail) {
-      recordExposure(flagKey, detail.variant || detail.enabled, detail.version);
+      recordExposure(flagKey, detail.variant || detail.enabled, detail.version, detail.reason);
       return !!detail.enabled;
     }
     if (Object.prototype.hasOwnProperty.call(state.flags, flagKey)) {
@@ -451,7 +457,7 @@
     var detail = state.flagDetails[flagKey];
     if (detail) {
       var out = detail.value !== undefined && detail.value !== null ? detail.value : detail.variant;
-      recordExposure(flagKey, detail.variant || out, detail.version);
+      recordExposure(flagKey, detail.variant || out, detail.version, detail.reason);
       return out;
     }
     if (Object.prototype.hasOwnProperty.call(state.flags, flagKey)) {
@@ -975,6 +981,19 @@
       state.flagDetails = opts.bootstrapDetails;
       state.flagsReady = true;
     }
+    // Known from the start, so the first flags are already this person's.
+    if (opts.groups && typeof opts.groups === "object") {
+      for (var g in opts.groups) {
+        if (opts.groups[g] && opts.groups[g].group_key) state.groups[g.toLowerCase()] = opts.groups[g];
+      }
+    }
+    if (opts.distinctId) setIdentity(opts.distinctId, opts.userProps);
+    // A second init, such as one from the React provider, only updates options.
+    if (state.started) {
+      reloadFlags();
+      return;
+    }
+    state.started = true;
     getSessionId();
     hookHistory();
     hookErrors();

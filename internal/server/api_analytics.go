@@ -14,8 +14,18 @@ func (s *Server) handleWebAnalytics(w http.ResponseWriter, r *http.Request) {
 		handleStoreErr(w, err)
 		return
 	}
-	start, end := parseTimeRange(r.URL.Query().Get("range"))
-	report, err := s.bundle.Events.QueryWebAnalytics(r.Context(), projectID, start, end)
+	q := store.WebQuery{ProjectID: projectID}
+	q.Start, q.End = parseTimeRange(r.URL.Query().Get("range"))
+	// ?filter=page:/pricing&filter=country:BR
+	for _, f := range r.URL.Query()["filter"] {
+		field, value, ok := strings.Cut(f, ":")
+		if !ok {
+			writeError(w, http.StatusBadRequest, "filter is field:value")
+			return
+		}
+		q.Filters = append(q.Filters, store.WebFilter{Field: field, Value: value})
+	}
+	report, err := s.bundle.Events.QueryWebAnalytics(r.Context(), q)
 	if err != nil {
 		handleStoreErr(w, err)
 		return

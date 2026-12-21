@@ -1,29 +1,24 @@
-# `traction` — TypeScript / Node.js Server SDK
+# @traction/node
 
-Official zero-dependency TypeScript & JavaScript server-side SDK for **Traction** (Product Analytics & Feature Flags).
+Traction for Node.js 18+, Bun, Deno, Cloudflare Workers and Vercel Edge. No dependencies.
 
-Works out of the box in **Node.js 18+**, **Bun**, **Deno**, **Cloudflare Workers**, and **Vercel Edge**.
+## Install
 
-## Installation
-
-```bash
-npm install traction
-```
-
-Or install directly from GitHub before publishing to npm:
+Your Traction server hands out the SDK that matches it. Keep the file in your repository, so your builds don't depend on the server:
 
 ```bash
-npm install github:bytewave-technology/traction#main
+curl --create-dirs -o vendor/traction-node.tgz https://analytics.example.com/sdk/node.tgz
+npm install ./vendor/traction-node.tgz
 ```
 
 ## Quick Start
 
 ```ts
-import { Traction } from 'traction';
+import { Traction } from '@traction/node';
 
 export const traction = new Traction({
   apiKey: process.env.TRACTION_SECRET_KEY!, // sk_... (recommended) or pk_...
-  host: 'https://traction-5cda.dal.tryhangar.run',
+  host: 'https://analytics.example.com',
   flushAt: 20,
   flushIntervalMs: 5000,
 });
@@ -98,13 +93,3 @@ export async function POST(req: Request) {
 | `flagCacheTtlMs` | `number` | `0` | Optional in-memory TTL cache for flag evaluations |
 | `disabled` | `boolean` | `false` | Disables all outbound requests (useful in tests) |
 | `onError` | `(err) => void` | — | Callback for background flush errors |
-
-## Publishing to npm
-
-```bash
-cd sdk/typescript
-npm install
-npm run typecheck
-npm test
-npm publish --access public
-```

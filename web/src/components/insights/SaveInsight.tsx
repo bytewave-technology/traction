@@ -1,91 +1,108 @@
-import { useEffect, useState } from 'react';
-import { Check, LayoutDashboard } from 'lucide-react';
-import { api, type Dashboard, type InsightKind } from '@/lib/api';
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { LayoutDashboard } from 'lucide-react';
+import { toast } from 'sonner';
+import { api, type InsightKind } from '@/lib/api';
+import { useInvalidate, useProjectQuery } from '@/lib/query';
+import { useProjectPath } from '@/lib/url';
+import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Field, Input, Select } from '@/components/ui/input';
+import { errorMessage } from '@/components/ui/page';
 
-/** Saves the query on screen as an insight, on a dashboard or a new one. */
+const NEW = 'new';
+
+/** Puts the query on screen on a dashboard. */
 export function SaveInsight({
-  projectId,
   kind,
   config,
   defaultName,
+  disabled,
+  secondary,
 }: {
-  projectId: string;
   kind: InsightKind;
   config: Record<string, unknown>;
   defaultName: string;
+  disabled?: boolean;
+  /** When saving over the insight being edited is the main action. */
+  secondary?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button variant={secondary ? 'secondary' : 'default'} disabled={disabled} onClick={() => setOpen(true)}>
+        {!secondary && <LayoutDashboard className="h-4 w-4" />}
+        {secondary ? 'Save a copy' : 'Save to dashboard'}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Save to a dashboard</DialogTitle>
+            <DialogDescription>It is drawn again with fresh numbers each time the dashboard opens.</DialogDescription>
+          </DialogHeader>
+          <SaveForm kind={kind} config={config} defaultName={defaultName} onDone={() => setOpen(false)} />
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function SaveForm({ kind, config, defaultName, onDone }: { kind: InsightKind; config: Record<string, unknown>; defaultName: string; onDone: () => void }) {
+  const { currentProject } = useApp();
+  const navigate = useNavigate();
+  const path = useProjectPath();
+  const invalidate = useInvalidate();
+  const list = useProjectQuery(['dashboards'], (pid) => api.listDashboards(pid));
+  const dashboards = list.data?.dashboards ?? [];
   const [name, setName] = useState(defaultName);
-  const [dashboards, setDashboards] = useState<Dashboard[]>([]);
-  const [dashboardId, setDashboardId] = useState('');
-  const [newDashboard, setNewDashboard] = useState('');
-  const [saved, setSaved] = useState(false);
+  const [picked, setPicked] = useState('');
+  const [newName, setNewName] = useState('');
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const target = picked || (dashboards[0]?.id ?? NEW);
 
-  useEffect(() => {
-    if (!open) return;
-    setName(defaultName);
-    setSaved(false);
-    api.listDashboards(projectId).then((r) => {
-      setDashboards(r.dashboards || []);
-      if (!dashboardId && r.dashboards?.length) setDashboardId(r.dashboards[0].id);
-    });
-  }, [open, projectId, defaultName]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const save = async () => {
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentProject) return;
+    setSaving(true);
     setError('');
     try {
-      let target = dashboardId;
-      if (target === 'new') {
-        if (!newDashboard.trim()) {
-          setError('Name the new dashboard.');
-          return;
-        }
-        target = (await api.createDashboard(projectId, newDashboard.trim())).dashboard.id;
+      const pid = currentProject.id;
+      const dashboard = target === NEW ? (await api.createDashboard(pid, newName.trim())).dashboard : dashboards.find((d) => d.id === target)!;
+      // A second try must not make a second dashboard.
+      if (target === NEW) {
+        await invalidate('dashboards');
+        setPicked(dashboard.id);
       }
-      await api.createInsight(projectId, { name: name.trim() || defaultName, kind, query_config: config, dashboard_id: target });
-      setSaved(true);
-      setTimeout(() => setOpen(false), 900);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save');
+      await api.createInsight(pid, { name: name.trim(), kind, query_config: config, dashboard_id: dashboard.id });
+      invalidate('dashboard', dashboard.id);
+      invalidate('insights');
+      toast.success(`Saved to ${dashboard.name}`, { action: { label: 'Open', onClick: () => navigate(path(`dashboards/${dashboard.id}`)) } });
+      onDone();
+    } catch (err) {
+      setError(errorMessage(err));
+      setSaving(false);
     }
   };
 
-  if (!open) {
-    return (
-      <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
-        <LayoutDashboard className="h-3.5 w-3.5" /> Save to dashboard
-      </Button>
-    );
-  }
-
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background p-2">
-      <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Insight name" className="h-8 w-56" />
-      <select
-        value={dashboardId}
-        onChange={(e) => setDashboardId(e.target.value)}
-        className="h-8 rounded border border-border bg-surface px-2 text-xs"
-      >
-        {dashboards.map((d) => (
-          <option key={d.id} value={d.id}>
-            {d.name}
-          </option>
-        ))}
-        <option value="new">New dashboard…</option>
-      </select>
-      {dashboardId === 'new' && (
-        <Input value={newDashboard} onChange={(e) => setNewDashboard(e.target.value)} placeholder="Dashboard name" className="h-8 w-44" />
+    <form onSubmit={save} className="space-y-4">
+      <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} required autoFocus /></Field>
+      <Field label="Dashboard">
+        <Select value={target} onChange={(e) => setPicked(e.target.value)} disabled={list.isLoading}>
+          {dashboards.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+          <option value={NEW}>New dashboard…</option>
+        </Select>
+      </Field>
+      {target === NEW && !list.isLoading && (
+        <Field label="Name of the new dashboard"><Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Growth" required /></Field>
       )}
-      <Button size="sm" onClick={save} disabled={saved}>
-        {saved ? <Check className="h-3.5 w-3.5" /> : null} {saved ? 'Saved' : 'Save'}
-      </Button>
-      <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>
-        Cancel
-      </Button>
-      {error && <span className="text-xs text-negative">{error}</span>}
-    </div>
+      {error && <p role="alert" className="text-sm text-negative">{error}</p>}
+      <div className="flex justify-end gap-2 pt-1">
+        <Button type="button" variant="secondary" onClick={onDone}>Cancel</Button>
+        <Button type="submit" disabled={saving || list.isLoading}>{saving ? 'Saving…' : 'Save'}</Button>
+      </div>
+    </form>
   );
 }

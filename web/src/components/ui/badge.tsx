@@ -3,20 +3,18 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const badgeVariants = cva(
-  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium border transition-colors whitespace-nowrap',
+  'inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-2xs font-medium',
   {
     variants: {
       variant: {
-        default: 'bg-secondary/70 text-muted border-transparent',
-        primary: 'bg-primary/12 text-primary border-primary/20',
-        positive: 'bg-positive/12 text-positive border-positive/20',
-        negative: 'bg-negative/12 text-negative border-negative/20',
-        warning: 'bg-warning/12 text-warning border-warning/20',
+        default: 'bg-secondary text-muted',
+        primary: 'bg-primary/12 text-accent',
+        positive: 'bg-positive/12 text-positive',
+        negative: 'bg-negative/12 text-negative',
+        warning: 'bg-warning/12 text-warning',
       },
     },
-    defaultVariants: {
-      variant: 'default',
-    },
+    defaultVariants: { variant: 'default' },
   }
 );
 
@@ -29,22 +27,9 @@ export function Badge({ className, variant, ...props }: BadgeProps) {
 }
 
 export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={cn(
-        'rounded-xl border border-border bg-surface shadow-card transition-colors',
-        className
-      )}
-      {...props}
-    />
-  );
+  return <div className={cn('min-w-0 rounded-xl border border-border bg-surface', className)} {...props} />;
 }
 
 export function CardInset({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={cn('rounded-lg bg-secondary/50 border border-border/60 p-3', className)}
-      {...props}
-    />
-  );
+  return <div className={cn('rounded-lg bg-surface-elevated p-3', className)} {...props} />;
 }

@@ -299,7 +299,7 @@ func (s *Server) handleUpdateExperimentAction(w http.ResponseWriter, r *http.Req
 		if f, err := s.bundle.Flags.GetFlag(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil && f.Config != nil {
 			weights := map[string]int{}
 			for _, v := range exp.Variants {
-				weights[v.Key] = v.WeightBps
+				weights[v.Key] = v.WeightBps * exp.TrafficAllocationBps / 10000
 			}
 			f.Config.Enabled = true
 			f.Config.DefaultWeights = weights

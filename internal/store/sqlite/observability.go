@@ -58,8 +58,8 @@ func (s *SQLiteStore) IngestErrorEvent(ctx context.Context, ev *store.ErrorEvent
 			newStatus = "open" // regression!
 		}
 		_, _ = s.db.ExecContext(ctx,
-			`UPDATE error_issues SET occurrences = occurrences + 1, last_seen_at = ?, release = CASE WHEN ? != '' THEN ? ELSE release END, status = ? WHERE id = ?`,
-			nowMs, ev.Release, ev.Release, newStatus, issueID,
+			`UPDATE error_issues SET occurrences = occurrences + 1, first_seen_at = MIN(first_seen_at, ?), last_seen_at = MAX(last_seen_at, ?), release = CASE WHEN ? != '' THEN ? ELSE release END, status = ? WHERE id = ?`,
+			nowMs, nowMs, ev.Release, ev.Release, newStatus, issueID,
 		)
 	}
 

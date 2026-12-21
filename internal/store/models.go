@@ -352,11 +352,11 @@ type ExperimentRawVariantData struct {
 }
 
 type ExperimentHealthData struct {
-	TotalUsers       int64
-	MultipleExposed  int64
-	ExposuresByDay   map[string]map[string]int64 // date -> variant -> users
-	CountsByVariant  map[string]int64
-	BreakdownOptions []string
+	TotalUsers       int64                       `json:"total_users"`
+	MultipleExposed  int64                       `json:"multiple_exposed"`
+	ExposuresByDay   map[string]map[string]int64 `json:"exposures_by_day"` // date -> variant -> users
+	CountsByVariant  map[string]int64            `json:"counts_by_variant"`
+	BreakdownOptions []string                    `json:"breakdown_options"`
 }
 
 // --- Actions, Dashboards, Insights, Product Analytics & SQL ---
@@ -698,6 +698,7 @@ type IdentityStore interface {
 	UpdateCohort(ctx context.Context, c *Cohort) error
 	DeleteCohort(ctx context.Context, projectID, cohortID string) error
 	EvaluateCohortMembers(ctx context.Context, projectID string, def CohortDefinition) (map[string]bool, error)
+	CountCohort(ctx context.Context, projectID string, def CohortDefinition) (int64, error)
 	// GroupTypeIndex gives the events column of a group type, mapping the
 	// type to the next free column the first time it is seen.
 	GroupTypeIndex(ctx context.Context, projectID, groupType string) (int, error)
