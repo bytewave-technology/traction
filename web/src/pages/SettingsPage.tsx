@@ -26,14 +26,15 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Badge, Card } from '@/components/ui/badge';
 import { InstallSnippet } from '@/components/InstallSnippet';
+import { ReverseProxySettings } from '@/components/ReverseProxySettings';
 
-type Tab = 'projects' | 'team' | 'billing';
+type Tab = 'projects' | 'proxy' | 'team' | 'billing';
 
 export function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = (searchParams.get('tab') as Tab) || 'projects';
   const [tab, setTab] = useState<Tab>(
-    ['projects', 'team', 'billing'].includes(initialTab) ? initialTab : 'projects'
+    ['projects', 'proxy', 'team', 'billing'].includes(initialTab) ? initialTab : 'projects'
   );
 
   const {
@@ -244,6 +245,7 @@ export function SettingsPage() {
         <div className="flex items-center rounded-md border border-border bg-surface p-0.5">
           {[
             { id: 'projects', label: 'Projects & Keys' },
+            { id: 'proxy', label: 'Reverse Proxy' },
             { id: 'team', label: 'Team & RBAC' },
             { id: 'billing', label: 'Usage & Billing' },
           ].map((t) => (
@@ -422,6 +424,9 @@ export function SettingsPage() {
           </Card>
         </div>
       )}
+
+      {/* MANAGED & PATH REVERSE PROXY */}
+      {tab === 'proxy' && <ReverseProxySettings />}
 
       {/* TEAM & RBAC */}
       {tab === 'team' && (

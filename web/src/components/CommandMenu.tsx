@@ -8,6 +8,7 @@ import {
   Flag,
   FolderKanban,
   GitBranch,
+  Globe,
   Grid3X3,
   Moon,
   PlaySquare,
@@ -88,6 +89,7 @@ export function CommandMenu() {
                 { label: 'Retention Cohorts', to: '/app/retention', icon: Grid3X3, keys: ['G', 'N'] },
                 { label: 'Session Replays', to: '/app/replays', icon: PlaySquare, keys: ['G', 'R'] },
                 { label: 'Feature Flags', to: '/app/flags', icon: Flag, keys: ['G', 'F'] },
+                { label: 'Reverse Proxy', to: '/app/settings?tab=proxy', icon: Globe, keys: [] },
                 { label: 'Settings & Billing', to: '/app/settings', icon: Settings, keys: ['G', 'S'] },
               ].map((item) => (
                 <Command.Item

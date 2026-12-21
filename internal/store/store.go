@@ -35,6 +35,7 @@ type PlanLimits struct {
 	EventLimit   int64  `json:"monthly_event_limit"`
 	ReplayLimit  int64  `json:"monthly_replay_limit"`
 	ProjectLimit int    `json:"project_limit"` // 0 = unlimited
+	ProxyLimit   int    `json:"proxy_limit"`   // 0 = unlimited
 	RetentionDay int    `json:"retention_days"`
 }
 
@@ -46,6 +47,7 @@ func LimitsForPlan(tier string) PlanLimits {
 			EventLimit:   1_000_000,
 			ReplayLimit:  5_000,
 			ProjectLimit: 5,
+			ProxyLimit:   2,
 			RetentionDay: 365,
 		}
 	case PlanTeam:
@@ -54,6 +56,7 @@ func LimitsForPlan(tier string) PlanLimits {
 			EventLimit:   5_000_000,
 			ReplayLimit:  25_000,
 			ProjectLimit: 0,
+			ProxyLimit:   5,
 			RetentionDay: 730,
 		}
 	case PlanEnterprise:
@@ -62,6 +65,7 @@ func LimitsForPlan(tier string) PlanLimits {
 			EventLimit:   100_000_000,
 			ReplayLimit:  1_000_000,
 			ProjectLimit: 0,
+			ProxyLimit:   0,
 			RetentionDay: 3650,
 		}
 	default:
@@ -70,6 +74,7 @@ func LimitsForPlan(tier string) PlanLimits {
 			EventLimit:   100_000,
 			ReplayLimit:  500,
 			ProjectLimit: 1,
+			ProxyLimit:   1,
 			RetentionDay: 30,
 		}
 	}
@@ -202,6 +207,23 @@ type UsageMonthly struct {
 	ReplaysCount   int64  `json:"replays_count"`
 }
 
+const (
+	ProxyStatusWaitingDNS = "waiting_for_dns"
+	ProxyStatusActive     = "active"
+	ProxyStatusError      = "error"
+)
+
+type ManagedProxy struct {
+	ID             string     `json:"id"`
+	OrganizationID string     `json:"organization_id"`
+	Domain         string     `json:"domain"`
+	TargetCNAME    string     `json:"target_cname"`
+	Status         string     `json:"status"`
+	LastError      string     `json:"last_error,omitempty"`
+	VerifiedAt     *time.Time `json:"verified_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
 // --- Analytics Read Models ---
 
 type WebAnalyticsReport struct {
@@ -329,6 +351,15 @@ type MetadataStore interface {
 	// Usage Metering
 	GetUsageMonthly(ctx context.Context, orgID, yearMonth string) (*UsageMonthly, error)
 	IncrementUsageMonthly(ctx context.Context, orgID, yearMonth string, eventsDelta, replaysDelta int64) error
+
+	// Managed Reverse Proxies
+	CreateManagedProxy(ctx context.Context, p *ManagedProxy) error
+	GetManagedProxy(ctx context.Context, orgID, proxyID string) (*ManagedProxy, error)
+	GetManagedProxyByDomain(ctx context.Context, domain string) (*ManagedProxy, error)
+	ListManagedProxies(ctx context.Context, orgID string) ([]ManagedProxy, error)
+	CountManagedProxies(ctx context.Context, orgID string) (int, error)
+	UpdateManagedProxyStatus(ctx context.Context, proxyID, status, lastError string, verifiedAt *time.Time) error
+	DeleteManagedProxy(ctx context.Context, orgID, proxyID string) error
 }
 
 type EventStore interface {

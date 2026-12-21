@@ -575,3 +575,125 @@ func (s *SQLiteStore) IncrementUsageMonthly(ctx context.Context, orgID, yearMont
 	)
 	return err
 }
+
+// --- Managed Reverse Proxies ---
+
+func (s *SQLiteStore) CreateManagedProxy(ctx context.Context, p *store.ManagedProxy) error {
+	var verifiedMs int64
+	if p.VerifiedAt != nil {
+		verifiedMs = p.VerifiedAt.UTC().UnixMilli()
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO managed_proxies (id, organization_id, domain, target_cname, status, last_error, verified_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.OrganizationID, strings.ToLower(strings.TrimSpace(p.Domain)),
+		strings.ToLower(strings.TrimSpace(p.TargetCNAME)), p.Status, p.LastError,
+		verifiedMs, p.CreatedAt.UTC().UnixMilli(),
+	)
+	if isUniqueConstraintErr(err) {
+		return store.ErrConflict
+	}
+	return err
+}
+
+func (s *SQLiteStore) GetManagedProxy(ctx context.Context, orgID, proxyID string) (*store.ManagedProxy, error) {
+	return s.scanManagedProxy(s.db.QueryRowContext(ctx,
+		`SELECT id, organization_id, domain, target_cname, status, last_error, verified_at, created_at
+		 FROM managed_proxies WHERE organization_id = ? AND id = ?`,
+		orgID, proxyID,
+	))
+}
+
+func (s *SQLiteStore) GetManagedProxyByDomain(ctx context.Context, domain string) (*store.ManagedProxy, error) {
+	return s.scanManagedProxy(s.db.QueryRowContext(ctx,
+		`SELECT id, organization_id, domain, target_cname, status, last_error, verified_at, created_at
+		 FROM managed_proxies WHERE domain = ?`,
+		strings.ToLower(strings.TrimSpace(domain)),
+	))
+}
+
+func (s *SQLiteStore) scanManagedProxy(row *sql.Row) (*store.ManagedProxy, error) {
+	var p store.ManagedProxy
+	var verifiedMs, createdMs int64
+	err := row.Scan(&p.ID, &p.OrganizationID, &p.Domain, &p.TargetCNAME, &p.Status, &p.LastError, &verifiedMs, &createdMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if verifiedMs > 0 {
+		t := time.UnixMilli(verifiedMs).UTC()
+		p.VerifiedAt = &t
+	}
+	p.CreatedAt = time.UnixMilli(createdMs).UTC()
+	return &p, nil
+}
+
+func (s *SQLiteStore) ListManagedProxies(ctx context.Context, orgID string) ([]store.ManagedProxy, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, organization_id, domain, target_cname, status, last_error, verified_at, created_at
+		 FROM managed_proxies WHERE organization_id = ? ORDER BY created_at DESC`,
+		orgID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]store.ManagedProxy, 0)
+	for rows.Next() {
+		var p store.ManagedProxy
+		var verifiedMs, createdMs int64
+		if err := rows.Scan(&p.ID, &p.OrganizationID, &p.Domain, &p.TargetCNAME, &p.Status, &p.LastError, &verifiedMs, &createdMs); err != nil {
+			return nil, err
+		}
+		if verifiedMs > 0 {
+			t := time.UnixMilli(verifiedMs).UTC()
+			p.VerifiedAt = &t
+		}
+		p.CreatedAt = time.UnixMilli(createdMs).UTC()
+		list = append(list, p)
+	}
+	return list, rows.Err()
+}
+
+func (s *SQLiteStore) CountManagedProxies(ctx context.Context, orgID string) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM managed_proxies WHERE organization_id = ?`, orgID).Scan(&count)
+	return count, err
+}
+
+func (s *SQLiteStore) UpdateManagedProxyStatus(ctx context.Context, proxyID, status, lastError string, verifiedAt *time.Time) error {
+	var verifiedMs int64
+	if verifiedAt != nil {
+		verifiedMs = verifiedAt.UTC().UnixMilli()
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE managed_proxies SET status = ?, last_error = ?, verified_at = CASE WHEN ? > 0 THEN ? ELSE verified_at END WHERE id = ?`,
+		status, lastError, verifiedMs, verifiedMs, proxyID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) DeleteManagedProxy(ctx context.Context, orgID, proxyID string) error {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM managed_proxies WHERE organization_id = ? AND id = ?`,
+		orgID, proxyID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}

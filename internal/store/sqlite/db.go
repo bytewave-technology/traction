@@ -219,6 +219,19 @@ func (s *SQLiteStore) migrate() error {
 			replays_count INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (organization_id, year_month)
 		);`,
+
+		`CREATE TABLE IF NOT EXISTS managed_proxies (
+			id TEXT PRIMARY KEY,
+			organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+			domain TEXT NOT NULL UNIQUE,
+			target_cname TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'waiting_for_dns',
+			last_error TEXT NOT NULL DEFAULT '',
+			verified_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_managed_proxies_org ON managed_proxies(organization_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_managed_proxies_domain ON managed_proxies(domain);`,
 	}
 
 	for _, stmt := range schema {

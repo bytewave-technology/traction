@@ -184,6 +184,25 @@ export interface PlanInfo {
   features: string[];
 }
 
+export interface ManagedProxy {
+  id: string;
+  organization_id: string;
+  domain: string;
+  target_cname: string;
+  status: 'waiting_for_dns' | 'active' | 'error';
+  last_error?: string;
+  verified_at?: string;
+  created_at: string;
+}
+
+export interface ProxyVerificationResult {
+  verified: boolean;
+  expected_target: string;
+  resolved_cname?: string;
+  resolved_ips?: string[];
+  message: string;
+}
+
 class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -374,4 +393,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ org_id: orgId }),
     }),
+
+  // Managed Reverse Proxies
+  listProxies: (orgId: string) =>
+    request<{
+      proxies: ManagedProxy[];
+      proxy_limit: number;
+      target_domain: string;
+      self_hosted: boolean;
+    }>(`/api/orgs/${orgId}/proxies`),
+  createProxy: (orgId: string, domain: string) =>
+    request<{ proxy: ManagedProxy }>(`/api/orgs/${orgId}/proxies`, {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    }),
+  verifyProxy: (orgId: string, proxyId: string) =>
+    request<{ proxy: ManagedProxy; verification: ProxyVerificationResult }>(
+      `/api/orgs/${orgId}/proxies/${proxyId}/verify`,
+      { method: 'POST' }
+    ),
+  deleteProxy: (orgId: string, proxyId: string) =>
+    request<{ ok: boolean }>(`/api/orgs/${orgId}/proxies/${proxyId}`, { method: 'DELETE' }),
 };

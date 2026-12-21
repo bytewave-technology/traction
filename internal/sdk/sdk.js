@@ -6,6 +6,7 @@
   var state = {
     apiKey: "",
     host: "",
+    useShortPaths: false,
     distinctId: "",
     userProps: {},
     sessionId: "",
@@ -18,6 +19,17 @@
     flushTimer: null,
     lastUrl: ""
   };
+
+  function endpointFor(kind) {
+    if (state.useShortPaths) {
+      if (kind === "batch") return "/e";
+      if (kind === "flags") return "/f";
+      if (kind === "replay") return "/r";
+    }
+    if (kind === "batch") return "/ingest/batch";
+    if (kind === "flags") return "/ingest/flags";
+    return "/ingest/replay";
+  }
 
   function randomId(prefix) {
     var arr = new Uint8Array(10);
@@ -95,7 +107,7 @@
     if (state.queue.length === 0) return;
     var events = state.queue.splice(0, state.queue.length);
     sendPayload(
-      "/ingest/batch",
+      endpointFor("batch"),
       {
         api_key: state.apiKey,
         events: events
@@ -149,7 +161,7 @@
 
   function reloadFlags() {
     if (!state.apiKey || !state.host) return Promise.resolve({});
-    return fetch(state.host + "/ingest/flags", {
+    return fetch(state.host + endpointFor("flags"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -217,7 +229,7 @@
       events: chunk
     });
     state.replayHasErrors = false;
-    var url = state.host + "/ingest/replay?key=" + encodeURIComponent(state.apiKey);
+    var url = state.host + endpointFor("replay") + "?key=" + encodeURIComponent(state.apiKey);
 
     if (typeof CompressionStream === "function") {
       try {
@@ -328,7 +340,16 @@
   function init(apiKey, opts) {
     if (!apiKey) return;
     state.apiKey = apiKey;
-    state.host = (opts && opts.host ? opts.host : win.location.origin).replace(/\/+$/, "");
+    var rawHost = opts && opts.host ? opts.host : win.location.origin;
+    var apiPath = opts && opts.apiPath ? String(opts.apiPath).replace(/\/+$/, "") : "";
+    if (apiPath && apiPath.indexOf("http") === 0) {
+      state.host = apiPath;
+    } else if (apiPath) {
+      state.host = rawHost.replace(/\/+$/, "") + (apiPath.charAt(0) === "/" ? apiPath : "/" + apiPath);
+    } else {
+      state.host = rawHost.replace(/\/+$/, "");
+    }
+    state.useShortPaths = !!(opts && opts.shortPaths);
     getSessionId();
     hookHistory();
     trackPageview();
@@ -348,7 +369,7 @@
     }
   };
 
-  // Auto-init from <script defer src="https://.../sdk.js" data-key="pk_..."></script>
+  // Auto-init from <script defer src="https://.../sdk.js" data-key="pk_..." data-api="/_t"></script>
   var currentScript = doc.currentScript;
   if (!currentScript) {
     var scripts = doc.getElementsByTagName("script");
@@ -363,10 +384,15 @@
     var key = currentScript.getAttribute("data-key");
     if (key) {
       var host = win.location.origin;
+      var shortPaths = false;
       try {
-        host = new URL(currentScript.src, win.location.href).origin;
+        var parsedSrc = new URL(currentScript.src, win.location.href);
+        host = parsedSrc.origin;
+        shortPaths = /\/t\.js$/.test(parsedSrc.pathname);
       } catch (_) {}
-      init(key, { host: host });
+      var dataApi = currentScript.getAttribute("data-api") || "";
+      if (dataApi) shortPaths = true;
+      init(key, { host: host, apiPath: dataApi, shortPaths: shortPaths });
     }
   }
 })(window, document);

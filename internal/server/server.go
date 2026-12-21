@@ -17,6 +17,7 @@ import (
 	"github.com/traction-analytics/traction/internal/flags"
 	"github.com/traction-analytics/traction/internal/ingest"
 	"github.com/traction-analytics/traction/internal/metering"
+	"github.com/traction-analytics/traction/internal/proxy"
 	"github.com/traction-analytics/traction/internal/sdk"
 	"github.com/traction-analytics/traction/internal/store"
 )
@@ -31,6 +32,7 @@ type Server struct {
 	flusher     *ingest.BatchFlusher
 	evaluator   *flags.Evaluator
 	meter       *metering.Meter
+	proxyMgr    *proxy.Manager
 	ingestH     *ingest.Handler
 	billingSvc  *billing.Service
 	authLimiter *auth.RateLimiter
@@ -53,6 +55,7 @@ func New(
 		flusher:     flusher,
 		evaluator:   evaluator,
 		meter:       meter,
+		proxyMgr:    proxy.NewManager(bundle.Meta),
 		ingestH:     ingest.NewHandler(bundle.Meta, bundle.Replays, flusher, evaluator, meter),
 		billingSvc:  billingSvc,
 		authLimiter: auth.NewRateLimiter(30, 15),
@@ -63,18 +66,48 @@ func New(
 	return s
 }
 
+func (s *Server) ProxyManager() *proxy.Manager {
+	return s.proxyMgr
+}
+
 func (s *Server) Close() {
 	s.authLimiter.Close()
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.securityHeaders(s.mux)
+	return s.securityHeaders(s.proxyHostGuard(s.mux))
+}
+
+func (s *Server) proxyHostGuard(next http.Handler) http.Handler {
+	allowedProxyPaths := map[string]bool{
+		"/sdk.js":       true,
+		"/t.js":         true,
+		"/ingest/batch": true,
+		"/ingest/flags": true,
+		"/ingest/replay": true,
+		"/e":            true,
+		"/f":            true,
+		"/r":            true,
+		"/healthz":      true,
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := s.proxyMgr.LookupHost(r.Context(), r.Host); p != nil {
+			w.Header().Set("X-Traction-Proxy", p.ID)
+			if !allowedProxyPaths[r.URL.Path] {
+				writeError(w, http.StatusNotFound, "not found on analytics proxy host")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Ingestion and SDK endpoints have their own CORS headers and may be loaded cross-origin.
-		if !strings.HasPrefix(r.URL.Path, "/ingest/") && r.URL.Path != "/sdk.js" {
+		p := r.URL.Path
+		isPublicIngest := strings.HasPrefix(p, "/ingest/") || p == "/sdk.js" || p == "/t.js" || p == "/e" || p == "/f" || p == "/r"
+		if !isPublicIngest {
 			w.Header().Set("X-Frame-Options", "DENY")
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -87,16 +120,25 @@ func (s *Server) registerRoutes() {
 	// Health check
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 
-	// Embedded JS SDK
+	// Embedded JS SDK (standard + adblock-resilient short alias)
 	s.mux.HandleFunc("GET /sdk.js", sdk.ServeHTTP)
+	s.mux.HandleFunc("GET /t.js", sdk.ServeHTTP)
 
-	// Public high-performance ingestion & flag evaluation
+	// Public high-performance ingestion & flag evaluation (standard + short proxy aliases)
 	s.mux.HandleFunc("POST /ingest/batch", s.ingestH.HandleBatch)
 	s.mux.HandleFunc("OPTIONS /ingest/batch", s.ingestH.HandleBatch)
+	s.mux.HandleFunc("POST /e", s.ingestH.HandleBatch)
+	s.mux.HandleFunc("OPTIONS /e", s.ingestH.HandleBatch)
+
 	s.mux.HandleFunc("POST /ingest/flags", s.ingestH.HandleFlags)
 	s.mux.HandleFunc("OPTIONS /ingest/flags", s.ingestH.HandleFlags)
+	s.mux.HandleFunc("POST /f", s.ingestH.HandleFlags)
+	s.mux.HandleFunc("OPTIONS /f", s.ingestH.HandleFlags)
+
 	s.mux.HandleFunc("POST /ingest/replay", s.ingestH.HandleReplay)
 	s.mux.HandleFunc("OPTIONS /ingest/replay", s.ingestH.HandleReplay)
+	s.mux.HandleFunc("POST /r", s.ingestH.HandleReplay)
+	s.mux.HandleFunc("OPTIONS /r", s.ingestH.HandleReplay)
 
 	// Stripe webhook (raw body, verified via Stripe-Signature)
 	s.mux.HandleFunc("POST /api/webhooks/stripe", s.billingSvc.HandleWebhook)
@@ -115,6 +157,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/orgs/{orgId}/members", s.requireAuth(s.handleListMembers))
 	s.mux.HandleFunc("POST /api/orgs/{orgId}/members", s.requireAuth(s.handleAddMember))
 	s.mux.HandleFunc("DELETE /api/orgs/{orgId}/members/{userId}", s.requireAuth(s.handleRemoveMember))
+
+	// Managed Reverse Proxies
+	s.mux.HandleFunc("GET /api/orgs/{orgId}/proxies", s.requireAuth(s.handleListProxies))
+	s.mux.HandleFunc("POST /api/orgs/{orgId}/proxies", s.requireAuth(s.handleCreateProxy))
+	s.mux.HandleFunc("POST /api/orgs/{orgId}/proxies/{proxyId}/verify", s.requireAuth(s.handleVerifyProxy))
+	s.mux.HandleFunc("DELETE /api/orgs/{orgId}/proxies/{proxyId}", s.requireAuth(s.handleDeleteProxy))
 
 	// Billing
 	s.mux.HandleFunc("POST /api/billing/checkout", s.requireAuth(s.handleBillingCheckout))

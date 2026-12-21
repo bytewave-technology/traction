@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ type Config struct {
 	SelfHosted             bool
 	AppEnv                 string // "development" or "production"
 	AppURL                 string
+	ProxyTargetDomain      string
 	StripeSecretKey        string
 	StripeWebhookSecret    string
 	StripePriceProMonthly  string
@@ -31,6 +33,12 @@ func Load() *Config {
 	appEnv := strings.ToLower(envOrDefault("APP_ENV", "development"))
 	appURL := strings.TrimRight(envOrDefault("APP_URL", "http://localhost:"+port), "/")
 
+	defaultProxyTarget := "proxy.usetraction.com.br"
+	if u, err := url.Parse(appURL); err == nil && u.Hostname() != "" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" {
+		defaultProxyTarget = u.Hostname()
+	}
+	proxyTarget := strings.TrimSuffix(strings.ToLower(envOrDefault("PROXY_TARGET_DOMAIN", defaultProxyTarget)), ".")
+
 	return &Config{
 		Port:                   port,
 		Mode:                   mode,
@@ -39,6 +47,7 @@ func Load() *Config {
 		SelfHosted:             selfHosted,
 		AppEnv:                 appEnv,
 		AppURL:                 appURL,
+		ProxyTargetDomain:      proxyTarget,
 		StripeSecretKey:        os.Getenv("STRIPE_SECRET_KEY"),
 		StripeWebhookSecret:    os.Getenv("STRIPE_WEBHOOK_SECRET"),
 		StripePriceProMonthly:  os.Getenv("STRIPE_PRICE_PRO_MONTHLY"),
