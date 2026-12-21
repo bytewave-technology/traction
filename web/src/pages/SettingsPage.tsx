@@ -317,7 +317,7 @@ export function SettingsPage() {
             </form>
           </Card>
 
-          <QuerySettings projectId={currentProject.id} />
+          <QuerySettings projectId={currentProject.id} orgId={currentOrg?.id} />
 
           <Card className="p-5 space-y-4">
             <div className="flex items-center justify-between">

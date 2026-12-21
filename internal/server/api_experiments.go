@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -308,9 +309,15 @@ func (s *Server) handleUpdateExperimentAction(w http.ResponseWriter, r *http.Req
 		}
 	case "pause":
 		exp.Status = store.ExperimentStatusPaused
+		if f, err := s.bundle.Flags.GetFlag(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil {
+			s.streamHub.Publish(exp.EnvironmentID, f.Key, "experiment_paused")
+		}
 	case "conclude":
 		exp.Status = store.ExperimentStatusConcluded
 		exp.EndedAt = &now
+		if f, err := s.bundle.Flags.GetFlag(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil {
+			s.streamHub.Publish(exp.EnvironmentID, f.Key, "experiment_concluded")
+		}
 	case "ship":
 		var req struct {
 			VariantKey string `json:"variant_key"`
@@ -456,16 +463,7 @@ func (s *Server) handleExperimentResults(w http.ResponseWriter, r *http.Request)
 					res.HasWarning = true
 					res.WarningText = fmt.Sprintf("Guardrail degraded on variant %q (p=%.4f)", vc.VariantKey, vc.PValue)
 					if exp.AutoStopOnGuardrail && exp.Status == store.ExperimentStatusRunning {
-						now := time.Now().UTC()
-						exp.Status = store.ExperimentStatusPaused
-						exp.UpdatedAt = now
-						_ = s.bundle.Experiments.UpdateExperiment(r.Context(), exp)
-						if f, err := s.bundle.Flags.GetFlag(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil && f.Config != nil {
-							f.Config.Enabled = false
-							_, _ = s.bundle.Flags.UpdateFlagConfig(r.Context(), projectID, exp.FlagID, exp.EnvironmentID, f.Config, "guardrail", res.WarningText)
-							s.streamHub.Publish(exp.EnvironmentID, f.Key, "guardrail_auto_stop")
-						}
-						s.webhooks.Emit(projectID, "experiment.guardrail", res.WarningText, map[string]any{"experiment_id": exp.ID, "metric": m.Name, "variant": vc.VariantKey})
+						s.autoStopExperiment(r.Context(), exp, m.Name, vc.VariantKey, res.WarningText)
 					}
 				}
 			}
@@ -483,9 +481,76 @@ func (s *Server) handleExperimentResults(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (s *Server) autoStopExperiment(ctx context.Context, exp *store.Experiment, metricName, variantKey, reason string) {
+	now := time.Now().UTC()
+	exp.Status = store.ExperimentStatusPaused
+	exp.UpdatedAt = now
+	_ = s.bundle.Experiments.UpdateExperiment(ctx, exp)
+	if f, err := s.bundle.Flags.GetFlag(ctx, exp.ProjectID, exp.FlagID, exp.EnvironmentID); err == nil && f.Config != nil {
+		f.Config.Enabled = false
+		_, _ = s.bundle.Flags.UpdateFlagConfig(ctx, exp.ProjectID, exp.FlagID, exp.EnvironmentID, f.Config, "guardrail", reason)
+		s.streamHub.Publish(exp.EnvironmentID, f.Key, "guardrail_auto_stop")
+	}
+	s.webhooks.Emit(exp.ProjectID, "experiment.guardrail", reason, map[string]any{"experiment_id": exp.ID, "metric": metricName, "variant": variantKey})
+}
+
+// CheckGuardrails evaluates every running experiment with auto_stop_on_guardrail enabled.
+func (s *Server) CheckGuardrails(ctx context.Context) {
+	exps, err := s.bundle.Experiments.ListRunningGuardrailExperiments(ctx)
+	if err != nil {
+		return
+	}
+	for i := range exps {
+		exp := &exps[i]
+		controlKey := ""
+		for _, v := range exp.Variants {
+			if v.IsControl {
+				controlKey = v.Key
+				break
+			}
+		}
+		if controlKey == "" && len(exp.Variants) > 0 {
+			controlKey = exp.Variants[0].Key
+		}
+		flagKey := exp.FlagKey
+		if flagKey == "" {
+			if f, err := s.bundle.Flags.GetFlag(ctx, exp.ProjectID, exp.FlagID, ""); err == nil {
+				flagKey = f.Key
+			}
+		}
+		if flagKey == "" {
+			continue
+		}
+		for _, mr := range exp.Metrics {
+			m, err := s.bundle.Experiments.GetMetric(ctx, exp.ProjectID, mr.MetricID)
+			if err != nil || (mr.Role != "guardrail" && !m.IsGuardrail) {
+				continue
+			}
+			overallRaw, _, err := s.bundle.Experiments.QueryExperimentMetricData(ctx, exp, flagKey, m, "")
+			if err != nil {
+				continue
+			}
+			_, varComps := compareRawVariants(overallRaw, controlKey, m, exp.SignificanceLevel)
+			stopped := false
+			for _, vc := range varComps {
+				if vc.IsHarmful {
+					msg := fmt.Sprintf("Guardrail degraded on variant %q (p=%.4f)", vc.VariantKey, vc.PValue)
+					s.autoStopExperiment(ctx, exp, m.Name, vc.VariantKey, msg)
+					stopped = true
+					break
+				}
+			}
+			if stopped {
+				break
+			}
+		}
+	}
+}
+
 func compareRawVariants(rows []store.ExperimentRawVariantData, controlKey string, m *store.Metric, alpha float64) (stats.VariantComparison, []stats.VariantComparison) {
 	decreaseIsGood := m.Direction == store.MetricDirDecrease
 	isBinomial := m.Type == store.MetricTypeBinomial || m.Type == store.MetricTypeFunnel || m.Type == store.MetricTypeRetention
+	isRatio := m.Type == store.MetricTypeRatio && m.DenominatorEvent != ""
 
 	var ctrl store.ExperimentRawVariantData
 	found := false
@@ -508,6 +573,10 @@ func compareRawVariants(rows []store.ExperimentRawVariantData, controlKey string
 	if ctrl.Users > 0 {
 		if isBinomial {
 			ctrlComp.RateOrMean = float64(ctrl.Conversions) / float64(ctrl.Users)
+		} else if isRatio {
+			if ctrl.DenomSum > 0 {
+				ctrlComp.RateOrMean = ctrl.Sum / ctrl.DenomSum
+			}
 		} else {
 			ctrlComp.RateOrMean = ctrl.Sum / float64(ctrl.Users)
 		}
@@ -521,6 +590,13 @@ func compareRawVariants(rows []store.ExperimentRawVariantData, controlKey string
 		}
 		if isBinomial {
 			varComps = append(varComps, stats.CompareBinomial(r.VariantKey, ctrl.Users, ctrl.Conversions, r.Users, r.Conversions, alpha, decreaseIsGood))
+		} else if isRatio {
+			varComps = append(varComps, stats.CompareRatio(
+				r.VariantKey,
+				ctrl.Users, ctrl.Sum, ctrl.SumSquares, ctrl.DenomSum, ctrl.DenomSumSq, ctrl.CrossSum,
+				r.Users, r.Sum, r.SumSquares, r.DenomSum, r.DenomSumSq, r.CrossSum,
+				alpha, decreaseIsGood,
+			))
 		} else {
 			varComps = append(varComps, stats.CompareContinuous(r.VariantKey, ctrl.Users, ctrl.Sum, ctrl.SumSquares, r.Users, r.Sum, r.SumSquares, alpha, decreaseIsGood))
 		}

@@ -188,9 +188,11 @@ export function WebAnalyticsPage() {
         <BreakdownCard title="Pages" items={report?.top_pages || []} loading={loading} mono />
         <BreakdownCard title="Referrers" items={report?.referrers || []} loading={loading} />
         <BreakdownCard title="UTM sources" items={report?.utm_sources || []} loading={loading} mono />
-        <div className="grid gap-4 sm:grid-cols-2">
+        <BreakdownCard title="Countries" items={report?.countries || []} loading={loading} />
+        <div className="grid gap-4 sm:grid-cols-3 lg:col-span-2">
           <BreakdownCard title="Devices" items={report?.devices || []} loading={loading} />
           <BreakdownCard title="Browsers" items={report?.browsers || []} loading={loading} />
+          <BreakdownCard title="OS" items={report?.os || []} loading={loading} />
         </div>
       </div>
     </div>

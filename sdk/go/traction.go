@@ -52,12 +52,15 @@ type flagConfig struct {
 }
 
 type flagDef struct {
-	Key           string        `json:"key"`
-	Type          string        `json:"type"`
-	Salt          string        `json:"salt"`
-	HashAttribute string        `json:"hash_attribute"`
-	Variants      []flagVariant `json:"variants"`
-	Config        *flagConfig   `json:"config"`
+	Key            string        `json:"key"`
+	Type           string        `json:"type"`
+	Salt           string        `json:"salt"`
+	HashAttribute  string        `json:"hash_attribute"`
+	NamespaceID    string        `json:"namespace_id,omitempty"`
+	NamespaceKey   string        `json:"namespace_key,omitempty"`
+	NamespaceRange *[2]int       `json:"namespace_range,omitempty"`
+	Variants       []flagVariant `json:"variants"`
+	Config         *flagConfig   `json:"config"`
 }
 
 type definitionsBundle struct {
@@ -158,6 +161,22 @@ func (c *Client) evalLocal(flagKey, distinctID string, props map[string]any) (an
 			unit = fmt.Sprint(v)
 		}
 	}
+	if f.NamespaceID != "" && f.NamespaceRange != nil {
+		startBps, endBps := f.NamespaceRange[0], f.NamespaceRange[1]
+		if endBps > startBps && (startBps > 0 || endBps < 10000) {
+			nsKey := f.NamespaceKey
+			if nsKey == "" {
+				nsKey = f.NamespaceID
+			}
+			nh := fnv.New64a()
+			_, _ = nh.Write([]byte("ns:" + f.NamespaceID + ":" + nsKey + ":" + unit))
+			nb := int(nh.Sum64() % 10000)
+			if nb < startBps || nb >= endBps {
+				return variantValue(f, f.Config.OffVariantKey), f.Config.OffVariantKey, f.Config.Version, true
+			}
+		}
+	}
+
 	h := fnv.New64a()
 	if f.Salt != "" {
 		_, _ = h.Write([]byte(f.Salt + ":"))

@@ -442,10 +442,18 @@ export interface ErrorIssue {
   flag_correlation?: Record<string, Record<string, number>>;
 }
 
+export interface ErrorFrame {
+  filename: string;
+  function: string;
+  line: number;
+  col: number;
+}
+
 export interface ErrorEvent {
   id: string;
   message: string;
   stack_trace: string;
+  frames?: ErrorFrame[];
   distinct_id: string;
   session_id: string;
   replay_id?: string;
@@ -455,6 +463,15 @@ export interface ErrorEvent {
   release: string;
   active_flags: Record<string, unknown>;
   timestamp: string;
+}
+
+export interface SourceMapRecord {
+  id: string;
+  project_id: string;
+  release: string;
+  filename: string;
+  size_bytes: number;
+  created_at: string;
 }
 
 export interface Survey {
@@ -722,6 +739,8 @@ export const api = {
       window_seconds?: number;
       order_mode?: 'strict' | 'any';
       breakdown?: string;
+      filters?: PropertyFilter[];
+      cohort_id?: string;
       group_type?: string;
       filter_test_accounts?: boolean;
     }
@@ -730,10 +749,35 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  queryRetention: (projectId: string, range = '90d', periods = 8, granularity: 'day' | 'week' | 'month' = 'week') =>
-    request<RetentionReport>(
-      `/api/projects/${projectId}/analytics/retention?range=${range}&periods=${periods}&granularity=${granularity}`
-    ),
+  queryRetention: (
+    projectId: string,
+    range = '90d',
+    periods = 8,
+    granularity: 'day' | 'week' | 'month' = 'week',
+    opts?: {
+      start_event?: string;
+      return_event?: string;
+      cohort_id?: string;
+      group_type?: string;
+      filter_test_accounts?: boolean;
+    }
+  ) => {
+    const qs = new URLSearchParams({
+      range,
+      periods: String(periods),
+      granularity,
+    });
+    if (opts?.start_event) qs.set('start_event', opts.start_event);
+    if (opts?.return_event) qs.set('return_event', opts.return_event);
+    if (opts?.cohort_id) qs.set('cohort_id', opts.cohort_id);
+    if (opts?.group_type) qs.set('group_type', opts.group_type);
+    if (opts?.filter_test_accounts !== undefined) {
+      qs.set('filter_test_accounts', opts.filter_test_accounts ? 'true' : 'false');
+    }
+    return request<RetentionReport>(
+      `/api/projects/${projectId}/analytics/retention?${qs.toString()}`
+    );
+  },
 
   // Replays
   listReplays: (projectId: string, range = '30d') =>
@@ -866,9 +910,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   listGroupTypes: (pid: string) => request<{ group_types: GroupType[] }>(`/api/projects/${pid}/group-types`),
-  paths: (pid: string, mode = 'pages', range = '30d') =>
+  paths: (pid: string, mode = 'pages', range = '30d', maxSteps = 4) =>
     request<{ mode: string; links: { step: number; source: string; target: string; count: number }[]; nodes: string[] }>(
-      `/api/projects/${pid}/analytics/paths?mode=${mode}&range=${range}`
+      `/api/projects/${pid}/analytics/paths?mode=${encodeURIComponent(mode)}&range=${encodeURIComponent(range)}&max_steps=${maxSteps}`
     ),
   stickiness: (pid: string, eventName = '', range = '30d') =>
     request<{ event_name: string; total_users: number; max_days: number; buckets: { days: number; users: number; pct: number }[] }>(
@@ -904,10 +948,23 @@ export const api = {
     request<{ action: { id: string; name: string } }>(`/api/projects/${pid}/actions`, { method: 'POST', body: JSON.stringify({ name, description, steps }) }),
 
   // Observability
-  listErrors: (pid: string, status = 'open') => request<{ issues: ErrorIssue[] }>(`/api/projects/${pid}/errors?status=${status}`),
+  listErrors: (pid: string, status = 'open', search = '') => {
+    const qs = new URLSearchParams({ status });
+    if (search.trim()) qs.set('search', search.trim());
+    return request<{ issues: ErrorIssue[] }>(`/api/projects/${pid}/errors?${qs.toString()}`);
+  },
   getError: (pid: string, issueId: string) => request<{ issue: ErrorIssue; events: ErrorEvent[] }>(`/api/projects/${pid}/errors/${issueId}`),
   updateErrorStatus: (pid: string, issueId: string, status: 'open' | 'resolved' | 'ignored') =>
     request<{ ok: boolean }>(`/api/projects/${pid}/errors/${issueId}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  listSourceMaps: (pid: string, release = '') =>
+    request<{ source_maps: SourceMapRecord[] }>(
+      `/api/projects/${pid}/sourcemaps${release.trim() ? `?release=${encodeURIComponent(release.trim())}` : ''}`
+    ),
+  uploadSourceMap: (pid: string, payload: { release: string; filename: string; content: string }) =>
+    request<{ source_map: SourceMapRecord }>(`/api/projects/${pid}/sourcemaps`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   replayTimeline: (pid: string, replayId: string) =>
     request<{ timeline: { id: string; event_name: string; pathname: string; properties_json: string; timestamp: string }[] }>(
       `/api/projects/${pid}/replays/${replayId}/timeline`
@@ -915,6 +972,8 @@ export const api = {
   listSurveys: (pid: string) => request<{ surveys: Survey[] }>(`/api/projects/${pid}/surveys`),
   createSurvey: (pid: string, payload: Partial<Survey>) =>
     request<{ survey: Survey }>(`/api/projects/${pid}/surveys`, { method: 'POST', body: JSON.stringify(payload) }),
+  updateSurvey: (pid: string, sid: string, payload: Partial<Survey>) =>
+    request<{ survey: Survey }>(`/api/projects/${pid}/surveys/${sid}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteSurvey: (pid: string, sid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/surveys/${sid}`, { method: 'DELETE' }),
   listSurveyResponses: (pid: string, sid: string) =>
     request<{ responses: { id: string; distinct_id: string; answers: Record<string, unknown>; active_flags: Record<string, unknown>; url: string; created_at: string }[] }>(
@@ -926,4 +985,6 @@ export const api = {
   deleteWebhook: (pid: string, wid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/webhooks/${wid}`, { method: 'DELETE' }),
   testWebhook: (pid: string, wid: string) => request<{ ok: boolean; status: number }>(`/api/projects/${pid}/webhooks/${wid}/test`, { method: 'POST' }),
   backupNow: (orgId: string) => request<{ ok: boolean; path: string }>(`/api/orgs/${orgId}/maintenance/backup`, { method: 'POST' }),
+  pruneNow: (orgId: string) =>
+    request<{ ok: boolean; events_deleted: number; replays_deleted: number }>(`/api/orgs/${orgId}/maintenance/prune`, { method: 'POST' }),
 };

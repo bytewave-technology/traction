@@ -5,6 +5,7 @@ import { api, type SQLResult } from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
 import { Badge, Card } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
 import { TrendBuilder } from '@/components/insights/TrendBuilder';
 import { DashboardsView } from '@/components/insights/DashboardsView';
 import { SaveInsight } from '@/components/insights/SaveInsight';
@@ -22,7 +23,11 @@ export function InsightsPage() {
 
   // Paths & Stickiness
   const [paths, setPaths] = useState<{ step: number; source: string; target: string; count: number }[]>([]);
+  const [pathMode, setPathMode] = useState<'pages' | 'events'>('pages');
+  const [maxSteps, setMaxSteps] = useState(4);
   const [sticky, setSticky] = useState<{ days: number; users: number; pct: number }[]>([]);
+  const [stickyEvent, setStickyEvent] = useState('');
+  const [eventNames, setEventNames] = useState<string[]>([]);
 
   // SQL
   const [sqlText, setSqlText] = useState(SQL_TEMPLATES[0].q);
@@ -31,9 +36,14 @@ export function InsightsPage() {
 
   useEffect(() => {
     if (!currentProject) return;
-    if (tab === 'paths') api.paths(currentProject.id, 'pages', range).then((r) => setPaths(r.links || []));
-    if (tab === 'stickiness') api.stickiness(currentProject.id, '', range).then((r) => setSticky(r.buckets || []));
-  }, [currentProject, range, tab]);
+    api.listEventNames(currentProject.id, '90d').then((r) => setEventNames(r.event_names || [])).catch(() => {});
+  }, [currentProject]);
+
+  useEffect(() => {
+    if (!currentProject) return;
+    if (tab === 'paths') api.paths(currentProject.id, pathMode, range, maxSteps).then((r) => setPaths(r.links || []));
+    if (tab === 'stickiness') api.stickiness(currentProject.id, stickyEvent.trim(), range).then((r) => setSticky(r.buckets || []));
+  }, [currentProject, range, tab, pathMode, maxSteps, stickyEvent]);
 
   const runSQL = async () => {
     if (!currentProject) return;
@@ -90,8 +100,44 @@ export function InsightsPage() {
       {tab === 'trends' && <TrendBuilder projectId={currentProject.id} range={range} />}
 
       {tab === 'paths' && (
-        <Card className="p-4 space-y-2">
-          <h2 className="text-xs font-semibold text-foreground">Top Navigation Flows ({range})</h2>
+        <Card className="p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold text-foreground">Top Navigation Flows ({range})</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="seg-group">
+                {(['pages', 'events'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setPathMode(m)}
+                    className={`seg-pill capitalize ${pathMode === m ? 'seg-pill-active' : 'seg-pill-idle'}`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center gap-1.5 text-xs text-muted">
+                Steps
+                <select
+                  value={maxSteps}
+                  onChange={(e) => setMaxSteps(Number(e.target.value))}
+                  className="h-8 rounded border border-border bg-surface px-2 text-xs"
+                >
+                  {[2, 3, 4, 5, 6].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <SaveInsight
+                projectId={currentProject.id}
+                kind="paths"
+                config={{ mode: pathMode, range, max_steps: maxSteps }}
+                defaultName={`Paths (${pathMode}, ${maxSteps} steps)`}
+              />
+            </div>
+          </div>
           {paths.length === 0 ? <p className="text-xs text-muted">No navigation paths yet.</p> : (
             <div className="space-y-1.5">
               {paths.map((l, i) => (
@@ -112,7 +158,29 @@ export function InsightsPage() {
 
       {tab === 'stickiness' && (
         <Card className="p-4 space-y-3">
-          <h2 className="text-xs font-semibold text-foreground">Stickiness (Active days per user)</h2>
+          <datalist id="stickiness-events">
+            {eventNames.map((n) => (
+              <option key={n} value={n} />
+            ))}
+          </datalist>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold text-foreground">Stickiness (Active days per user)</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                list="stickiness-events"
+                value={stickyEvent}
+                onChange={(e) => setStickyEvent(e.target.value)}
+                placeholder="All events (filter optional)"
+                className="h-8 w-52 font-mono text-xs"
+              />
+              <SaveInsight
+                projectId={currentProject.id}
+                kind="stickiness"
+                config={{ range, event_name: stickyEvent.trim() }}
+                defaultName={`Stickiness${stickyEvent.trim() ? ` (${stickyEvent.trim()})` : ''}`}
+              />
+            </div>
+          </div>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={sticky}>

@@ -39,6 +39,10 @@ export interface TractionContextValue {
   identify: (distinctId: string, properties?: Record<string, unknown>) => void;
   alias: (newAlias: string) => void;
   group: (groupType: string, groupKey: string, traits?: Record<string, unknown>) => void;
+  reset: () => void;
+  register: (props: Record<string, unknown>) => void;
+  optOut: () => void;
+  optIn: () => void;
   captureException: (err: Error | string, context?: Record<string, unknown>) => void;
   reloadFlags: () => Promise<void>;
 }
@@ -51,6 +55,11 @@ interface BrowserTraction {
   identify: (id: string, props?: Record<string, unknown>) => void;
   alias: (aliasId: string) => void;
   group: (type: string, key: string, traits?: Record<string, unknown>) => void;
+  reset?: () => void;
+  register?: (props: Record<string, unknown>) => void;
+  opt_out_capturing?: () => void;
+  opt_in_capturing?: () => void;
+  onFeatureFlags?: (cb: (flags: Record<string, boolean>, details: Record<string, FlagDetail>) => void) => () => void;
   captureException: (err: Error | string, ctx?: Record<string, unknown>) => void;
   reloadFlags: () => Promise<Record<string, boolean>>;
   getFlags: () => Record<string, boolean>;
@@ -113,6 +122,15 @@ export function TractionProvider({
   useEffect(() => {
     const wt = getWinTraction();
     if (wt) {
+      let unsub: (() => void) | undefined;
+      if (typeof wt.onFeatureFlags === 'function') {
+        unsub = wt.onFeatureFlags((nextFlags, nextDetails) => {
+          setFlags(nextFlags);
+          setFlagDetails(nextDetails || {});
+          setReady(true);
+        });
+      }
+      // Single /ingest/flags call: wt.init triggers reloadFlags and notifies onFeatureFlags.
       wt.init(apiKey, {
         host: cleanHost,
         persistence,
@@ -121,6 +139,12 @@ export function TractionProvider({
         bootstrapFlags,
         bootstrapDetails,
       });
+      if (typeof wt.onFeatureFlags !== 'function') {
+        void reloadFlags();
+      }
+      return () => {
+        unsub?.();
+      };
     }
     void reloadFlags();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -189,6 +213,13 @@ export function TractionProvider({
       identify: (id, p) => getWinTraction()?.identify(id, p),
       alias: (a) => getWinTraction()?.alias(a),
       group: (t, k, tr) => getWinTraction()?.group(t, k, tr),
+      reset: () => {
+        getWinTraction()?.reset?.();
+        exposedRef.current.clear();
+      },
+      register: (p) => getWinTraction()?.register?.(p),
+      optOut: () => getWinTraction()?.opt_out_capturing?.(),
+      optIn: () => getWinTraction()?.opt_in_capturing?.(),
       captureException: (err, ctx) => getWinTraction()?.captureException(err, ctx),
       reloadFlags,
     }),
@@ -232,7 +263,15 @@ export interface FeatureGateProps {
  * `<FeatureGate flag="new-checkout" fallback={<OldCheckout />}><NewCheckout /></FeatureGate>`
  */
 export function FeatureGate({ flag, variant, fallback = null, children }: FeatureGateProps) {
-  const { flagDetails, isFeatureEnabled } = useTraction();
+  const { ready, flagDetails, flags, isFeatureEnabled, getFeatureFlag } = useTraction();
+  const hasFlag = Boolean(flagDetails[flag] || Object.prototype.hasOwnProperty.call(flags, flag));
+  useEffect(() => {
+    if (variant !== undefined && hasFlag) {
+      // Record exposure once when matching multivariate variants.
+      getFeatureFlag(flag);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flag, variant, ready, hasFlag]);
   if (variant !== undefined) {
     const d = flagDetails[flag];
     const ok = d ? d.variant === variant : false;

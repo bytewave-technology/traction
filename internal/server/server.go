@@ -44,6 +44,7 @@ type Server struct {
 	authLimiter *auth.RateLimiter
 	webFS       fs.FS
 	mux         *http.ServeMux
+	stopBg      chan struct{}
 }
 
 func New(
@@ -76,9 +77,28 @@ func New(
 		authLimiter: auth.NewRateLimiter(30, 15),
 		webFS:       webFS,
 		mux:         http.NewServeMux(),
+		stopBg:      make(chan struct{}),
 	}
 	s.registerRoutes()
+	s.startGuardrailMonitor()
 	return s
+}
+
+func (s *Server) startGuardrailMonitor() {
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				s.CheckGuardrails(ctx)
+				cancel()
+			case <-s.stopBg:
+				return
+			}
+		}
+	}()
 }
 
 func (s *Server) ProxyManager() *proxy.Manager {
@@ -86,6 +106,10 @@ func (s *Server) ProxyManager() *proxy.Manager {
 }
 
 func (s *Server) Close() {
+	if s.stopBg != nil {
+		close(s.stopBg)
+		s.stopBg = nil
+	}
 	if s.scheduler != nil {
 		s.scheduler.Stop()
 	}

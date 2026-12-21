@@ -222,6 +222,105 @@ func CompareContinuous(
 	return c
 }
 
+// CompareRatio computes a delta-method Z-test and Normal posterior for ratio metrics R = sum(X) / sum(Y)
+// where each unit contributes numerator X_i and denominator Y_i.
+func CompareRatio(
+	variantKey string,
+	nCtrl int64, xCtrl, xSqCtrl, yCtrl, ySqCtrl, xyCtrl float64,
+	nVar int64, xVar, xSqVar, yVar, ySqVar, xyVar float64,
+	alpha float64,
+	decreaseIsGood bool,
+) VariantComparison {
+	if alpha <= 0 || alpha >= 1 {
+		alpha = 0.05
+	}
+	c := VariantComparison{
+		VariantKey:          variantKey,
+		Users:               nVar,
+		PValue:              1.0,
+		ChanceToBeatControl: 0.5,
+	}
+	if yCtrl > 0 {
+		c.ControlRateOrMean = xCtrl / yCtrl
+	}
+	if yVar > 0 {
+		c.RateOrMean = xVar / yVar
+	}
+	if nCtrl <= 1 || nVar <= 1 || yCtrl <= 0 || yVar <= 0 {
+		return c
+	}
+
+	rCtrl := c.ControlRateOrMean
+	rVar := c.RateOrMean
+	meanYCtrl := yCtrl / float64(nCtrl)
+	meanYVar := yVar / float64(nVar)
+
+	// Delta method: for Z_i = X_i - R*Y_i, sum(Z_i) = 0 identically, so
+	// Var(R) ≈ sum((X_i - R*Y_i)^2) / ((n - 1) * n * meanY^2).
+	vCtrl := ratioVariance(nCtrl, rCtrl, meanYCtrl, xSqCtrl, ySqCtrl, xyCtrl)
+	vVar := ratioVariance(nVar, rVar, meanYVar, xSqVar, ySqVar, xyVar)
+
+	c.ControlRateOrMean = rCtrl
+	c.RateOrMean = rVar
+	c.Variance = vVar * float64(nVar)
+	diff := rVar - rCtrl
+	c.AbsoluteDiff = diff
+	if rCtrl != 0 {
+		c.RelativeLiftPct = round2((diff / math.Abs(rCtrl)) * 100.0)
+	}
+
+	se := math.Sqrt(vCtrl + vVar)
+	if se > 0 {
+		z := diff / se
+		c.Statistic = round4(z)
+		c.PValue = 2.0 * (1.0 - StandardNormalCDF(math.Abs(z)))
+		c.Significant = c.PValue < alpha
+		zCrit := InverseNormalCDF(1.0 - alpha/2.0)
+		c.CILow = diff - zCrit*se
+		c.CIHigh = diff + zCrit*se
+
+		zBayes := z
+		if decreaseIsGood {
+			zBayes = -zBayes
+		}
+		c.ChanceToBeatControl = round4(StandardNormalCDF(zBayes))
+		loss := se * (standardNormalPDF(zBayes) - zBayes*(1.0-StandardNormalCDF(zBayes)))
+		if loss < 0 {
+			loss = 0
+		}
+		c.ExpectedLoss = round6(loss)
+	} else {
+		if diff > 0 {
+			c.ChanceToBeatControl = 1
+		} else if diff < 0 {
+			c.ChanceToBeatControl = 0
+		}
+		if decreaseIsGood {
+			c.ChanceToBeatControl = 1 - c.ChanceToBeatControl
+		}
+	}
+
+	improved := diff > 0
+	if decreaseIsGood {
+		improved = diff < 0
+	}
+	c.IsWinner = (c.Significant && improved) || (c.ChanceToBeatControl >= 0.95 && nVar >= 30 && nCtrl >= 30)
+	c.IsHarmful = (c.Significant && !improved) || (c.ChanceToBeatControl <= 0.05 && nVar >= 30 && nCtrl >= 30)
+	return c
+}
+
+func ratioVariance(n int64, r, meanY, sumX2, sumY2, sumXY float64) float64 {
+	if n <= 1 || meanY == 0 {
+		return 0
+	}
+	zSq := sumX2 - 2*r*sumXY + r*r*sumY2
+	if zSq < 0 {
+		zSq = 0
+	}
+	nf := float64(n)
+	return zSq / ((nf - 1) * nf * meanY * meanY)
+}
+
 // BayesianBetaBinomial computes P(p_var > p_ctrl) (or p_var < p_ctrl when decreaseIsGood)
 // and expected loss using high-precision deterministic midpoint integration on the posterior.
 func BayesianBetaBinomial(alphaC, betaC, alphaV, betaV float64, decreaseIsGood bool) (chance float64, expectedLoss float64) {

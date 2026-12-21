@@ -3,7 +3,9 @@ import { Play, Plus, X } from 'lucide-react';
 import {
   api,
   type ChartDisplay,
+  type Cohort,
   type GroupType,
+  type PropertyFilter,
   type TrendMath,
   type TrendSeries,
   type TrendsReport,
@@ -15,6 +17,7 @@ import { Switch } from '@/components/ui/switch';
 import { Card } from '@/components/ui/badge';
 import { TrendView } from './InsightView';
 import { SaveInsight } from './SaveInsight';
+import { PropertyFiltersEditor } from './PropertyFiltersEditor';
 
 const BREAKDOWN_HINTS = ['$pathname', '$browser', '$os', '$device_type', 'country', 'utm_source', '$referrer', 'person:email'];
 
@@ -35,6 +38,8 @@ export function TrendBuilder({ projectId, range }: { projectId: string; range: s
   const [display, setDisplay] = useState<ChartDisplay>('line');
   const [testAccounts, setTestAccounts] = useState(true);
   const [compare, setCompare] = useState(false);
+  const [filters, setFilters] = useState<PropertyFilter[]>([]);
+  const [cohorts, setCohorts] = useState<Cohort[]>([]);
   const [groupTypes, setGroupTypes] = useState<GroupType[]>([]);
   const [eventNames, setEventNames] = useState<string[]>([]);
   const [report, setReport] = useState<TrendsReport | null>(null);
@@ -43,12 +48,15 @@ export function TrendBuilder({ projectId, range }: { projectId: string; range: s
 
   useEffect(() => {
     api.listGroupTypes(projectId).then((r) => setGroupTypes(r.group_types || [])).catch(() => {});
+    api.listCohorts(projectId).then((r) => setCohorts(r.cohorts || [])).catch(() => {});
     api.listEventNames(projectId, '90d').then((r) => setEventNames(r.event_names || [])).catch(() => {});
   }, [projectId]);
 
   useEffect(() => {
     setInterval(range === '24h' ? 'hour' : range === '90d' ? 'week' : 'day');
   }, [range]);
+
+  const activeFilters = filters.filter((f) => (f.source === 'cohort' ? String(f.value ?? '').trim() : f.property.trim()));
 
   const request = (): TrendsRequest => ({
     range,
@@ -57,6 +65,7 @@ export function TrendBuilder({ projectId, range }: { projectId: string; range: s
     formulas: formula.trim() ? [formula.trim()] : [],
     breakdown: breakdown.trim() || undefined,
     breakdown_limit: 8,
+    filters: activeFilters.length > 0 ? activeFilters : undefined,
     filter_test_accounts: testAccounts,
     compare_to_previous: compare,
     display,
@@ -72,7 +81,7 @@ export function TrendBuilder({ projectId, range }: { projectId: string; range: s
     } finally {
       setLoading(false);
     }
-  }, [projectId, series, formula, breakdown, interval, testAccounts, compare, range]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [projectId, series, formula, breakdown, interval, filters, testAccounts, compare, range]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     run();
@@ -176,6 +185,14 @@ export function TrendBuilder({ projectId, range }: { projectId: string; range: s
           <Play className="h-3.5 w-3.5" /> Run
         </Button>
       </div>
+
+      <PropertyFiltersEditor
+        filters={filters}
+        onChange={setFilters}
+        cohorts={cohorts}
+        groupTypes={groupTypes}
+        label="Global filters"
+      />
 
       {error && <p className="font-mono text-xs text-negative">{error}</p>}
       {report && <TrendView key={display} report={report} display={display} height={300} />}

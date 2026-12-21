@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -20,6 +21,17 @@ func (h *Handler) InvalidateProjectSettings(projectID string) {
 	h.settingsMu.Lock()
 	delete(h.settingsMap, projectID)
 	h.settingsMu.Unlock()
+}
+
+func (h *Handler) InvalidateCohorts(projectID string) {
+	prefix := projectID + "\x00"
+	h.cohortCacheMu.Lock()
+	for k := range h.cohortCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(h.cohortCache, k)
+		}
+	}
+	h.cohortCacheMu.Unlock()
 }
 
 func (h *Handler) resolveKey(r *http.Request, bodyKey string) (*store.APIKeyContext, error) {
@@ -100,11 +112,13 @@ func isLikelyBot(ua string) bool {
 // syncIdentityEvents merges persons ($identify, $create_alias), keeps their
 // properties ($set, $set_once) and group traits ($groupidentify). An event
 // with $process_person_profile: false leaves persons alone.
-func (h *Handler) syncIdentityEvents(r *http.Request, projectID string, events []store.Event) {
+func (h *Handler) syncIdentityEvents(r *http.Request, projectID, cookielessID string, events []store.Event) {
 	if h.identity == nil {
 		return
 	}
 	ctx := r.Context()
+	ps := h.getSettings(r, projectID)
+	isCookieless := ps == nil || ps.PersistenceMode != "localStorage"
 	for _, ev := range events {
 		var props map[string]any
 		_ = json.Unmarshal([]byte(ev.PropertiesJSON), &props)
@@ -113,6 +127,13 @@ func (h *Handler) syncIdentityEvents(r *http.Request, projectID string, events [
 		case "$identify":
 			if anonID, ok := props["$anon_distinct_id"].(string); ok && strings.TrimSpace(anonID) != "" {
 				_, _ = h.identity.AliasDistinctID(ctx, projectID, anonID, ev.DistinctID)
+			} else if isCookieless && cookielessID != "" && cookielessID != ev.DistinctID {
+				// Safely stitch pre-login cookieless traffic only when that hash
+				// isn't already tied to another identified person (avoids merging NAT peers).
+				cp, err := h.identity.GetPersonByDistinctID(ctx, projectID, cookielessID)
+				if errors.Is(err, store.ErrNotFound) || (err == nil && len(cp.DistinctIDs) == 1 && cp.DistinctIDs[0] == cookielessID) {
+					_, _ = h.identity.AliasDistinctID(ctx, projectID, cookielessID, ev.DistinctID)
+				}
 			}
 		case "$create_alias":
 			if alias, ok := props["alias"].(string); ok && strings.TrimSpace(alias) != "" {

@@ -227,6 +227,33 @@ func (s *SQLiteStore) ListExperiments(ctx context.Context, projectID string) ([]
 	return list, rows.Err()
 }
 
+func (s *SQLiteStore) ListRunningGuardrailExperiments(ctx context.Context) ([]store.Experiment, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT e.id, e.project_id, e.environment_id, e.flag_id, COALESCE(f.key, ''), e.name, e.hypothesis,
+		        e.status, e.salt, e.hash_attribute, e.namespace_id, e.namespace_start_bps, e.namespace_end_bps,
+		        e.traffic_allocation_bps, e.variants_json, e.metrics_json, e.min_sample_size, e.min_days,
+		        e.significance_level, e.auto_stop_on_guardrail, e.winner_variant, e.started_at, e.ended_at,
+		        e.created_at, e.updated_at
+		 FROM experiments e
+		 LEFT JOIN feature_flags f ON f.id = e.flag_id
+		 WHERE e.status = 'running' AND e.auto_stop_on_guardrail = 1`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]store.Experiment, 0)
+	for rows.Next() {
+		exp, err := scanExperimentRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, exp)
+	}
+	return list, rows.Err()
+}
+
 func (s *SQLiteStore) GetExperiment(ctx context.Context, projectID, expID string) (*store.Experiment, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT e.id, e.project_id, e.environment_id, e.flag_id, COALESCE(f.key, ''), e.name, e.hypothesis,
@@ -517,6 +544,49 @@ func (s *SQLiteStore) QueryExperimentMetricData(
 			}
 			eRows.Close()
 		}
+	} else if metric.Type == store.MetricTypeFunnel && len(metric.FunnelSteps) >= 2 {
+		// Sequential funnel completion strictly after first exposure and within windowMs.
+		steps := metric.FunnelSteps
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(steps)), ",")
+		args := []any{exp.ProjectID, startMs, endMs}
+		for _, st := range steps {
+			args = append(args, st)
+		}
+		eRows, err := s.db.QueryContext(ctx,
+			`SELECT distinct_id, event_name, timestamp FROM events
+			 WHERE project_id = ? AND timestamp >= ? AND timestamp <= ?
+			   AND event_name IN (`+ph+`)
+			 ORDER BY timestamp ASC`,
+			args...,
+		)
+		if err == nil {
+			progress := map[string]int{}
+			for eRows.Next() {
+				var did, evName string
+				var tsMs int64
+				if err := eRows.Scan(&did, &evName, &tsMs); err != nil {
+					continue
+				}
+				uid := resolvePersonID(personMap, did)
+				rec, ok := exposures[uid]
+				if !ok || len(rec.allVariants) > 1 || userConverted[uid] {
+					continue
+				}
+				if tsMs <= rec.firstTs || tsMs > rec.firstTs+windowMs {
+					continue
+				}
+				idx := progress[uid]
+				if idx < len(steps) && evName == steps[idx] {
+					idx++
+					progress[uid] = idx
+					if idx == len(steps) {
+						userConverted[uid] = true
+						userMetricVal[uid] = 1
+					}
+				}
+			}
+			eRows.Close()
+		}
 	} else {
 		eRows, err := s.db.QueryContext(ctx,
 			`SELECT distinct_id, properties_json, timestamp FROM events
@@ -607,9 +677,12 @@ func (s *SQLiteStore) QueryExperimentMetricData(
 				bucket.Conversions++
 			}
 			val := userMetricVal[uid]
+			den := userDenom[uid]
 			bucket.Sum += val
 			bucket.SumSquares += val * val
-			bucket.DenomSum += userDenom[uid]
+			bucket.DenomSum += den
+			bucket.DenomSumSq += den * den
+			bucket.CrossSum += val * den
 		}
 		out := make([]store.ExperimentRawVariantData, 0, len(order))
 		for _, k := range order {

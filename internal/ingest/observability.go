@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,75 @@ import (
 	"github.com/traction-analytics/traction/internal/auth"
 	"github.com/traction-analytics/traction/internal/store"
 )
+
+type errorRecordInput struct {
+	Type        string
+	Message     string
+	StackTrace  string
+	Frames      []store.ErrorFrame
+	DistinctID  string
+	SessionID   string
+	URL         string
+	Browser     string
+	OS          string
+	Release     string
+	ActiveFlags map[string]any
+	Context     map[string]any
+	Timestamp   time.Time
+}
+
+func (h *Handler) recordError(ctx context.Context, projectID string, in errorRecordInput) (*store.ErrorIssue, bool) {
+	errType := strings.TrimSpace(in.Type)
+	if errType == "" {
+		errType = "Error"
+	}
+	frames := in.Frames
+	if len(frames) == 0 && in.StackTrace != "" {
+		frames = ParseStackFrames(in.StackTrace)
+	}
+	frames = SymbolicateFrames(ctx, h.obs, projectID, in.Release, frames)
+
+	culprit := ""
+	if len(frames) > 0 {
+		f := frames[0]
+		culprit = fmt.Sprintf("%s:%d", f.Filename, f.Line)
+	}
+	fpRaw := errType + "|" + truncate(strings.TrimSpace(in.Message), 160) + "|" + culprit
+	sum := sha256.Sum256([]byte(fpRaw))
+	fingerprint := hex.EncodeToString(sum[:12])
+
+	ts := in.Timestamp
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	ev := &store.ErrorEvent{
+		ID:          auth.NewID("eev"),
+		ProjectID:   projectID,
+		Message:     truncate(in.Message, 1024),
+		StackTrace:  truncate(in.StackTrace, 16384),
+		Frames:      frames,
+		DistinctID:  in.DistinctID,
+		SessionID:   in.SessionID,
+		URL:         truncate(in.URL, 1024),
+		Browser:     in.Browser,
+		OS:          in.OS,
+		Release:     in.Release,
+		ActiveFlags: in.ActiveFlags,
+		Context:     in.Context,
+		Timestamp:   ts,
+	}
+	issue, isNew, err := h.obs.IngestErrorEvent(ctx, ev, errType, truncate(in.Message, 180), culprit, fingerprint)
+	if err != nil {
+		return nil, false
+	}
+	if isNew && h.webhooks != nil {
+		h.webhooks.Emit(projectID, "error.created",
+			fmt.Sprintf("New error `%s`: %s", errType, issue.Title),
+			map[string]any{"issue_id": issue.ID, "type": errType, "title": issue.Title, "culprit": culprit, "release": in.Release, "active_flags": in.ActiveFlags},
+		)
+	}
+	return issue, isNew
+}
 
 // HandleErrorIngest accepts structured exceptions from browser JS and server SDKs.
 func (h *Handler) HandleErrorIngest(w http.ResponseWriter, r *http.Request) {
@@ -57,46 +127,24 @@ func (h *Handler) HandleErrorIngest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "error message is required"})
 		return
 	}
-	errType := strings.TrimSpace(req.Type)
-	if errType == "" {
-		errType = "Error"
-	}
-	culprit := ""
-	if len(req.Frames) > 0 {
-		f := req.Frames[0]
-		culprit = fmt.Sprintf("%s:%d", f.Filename, f.Line)
-	}
-	fpRaw := errType + "|" + truncate(strings.TrimSpace(req.Message), 160) + "|" + culprit
-	sum := sha256.Sum256([]byte(fpRaw))
-	fingerprint := hex.EncodeToString(sum[:12])
-
 	uaInfo := ParseUserAgent(r.UserAgent())
-	ev := &store.ErrorEvent{
-		ID:          auth.NewID("eev"),
-		ProjectID:   akc.Project.ID,
-		Message:     truncate(req.Message, 1024),
-		StackTrace:  truncate(req.StackTrace, 16384),
+	issue, isNew := h.recordError(r.Context(), akc.Project.ID, errorRecordInput{
+		Type:        req.Type,
+		Message:     req.Message,
+		StackTrace:  req.StackTrace,
 		Frames:      req.Frames,
 		DistinctID:  req.DistinctID,
 		SessionID:   req.SessionID,
-		URL:         truncate(req.URL, 1024),
+		URL:         req.URL,
 		Browser:     uaInfo.Browser,
 		OS:          uaInfo.OS,
 		Release:     req.Release,
 		ActiveFlags: req.ActiveFlags,
 		Context:     req.Context,
-		Timestamp:   time.Now().UTC(),
-	}
-	issue, isNew, err := h.obs.IngestErrorEvent(r.Context(), ev, errType, truncate(req.Message, 180), culprit, fingerprint)
-	if err != nil {
+	})
+	if issue == nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed recording error"})
 		return
-	}
-	if isNew && h.webhooks != nil {
-		h.webhooks.Emit(akc.Project.ID, "error.created",
-			fmt.Sprintf("New error `%s`: %s", errType, issue.Title),
-			map[string]any{"issue_id": issue.ID, "type": errType, "title": issue.Title, "culprit": culprit, "release": req.Release, "active_flags": req.ActiveFlags},
-		)
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "recorded", "issue_id": issue.ID, "is_new": isNew})
 }

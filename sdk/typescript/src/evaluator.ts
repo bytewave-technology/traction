@@ -49,8 +49,26 @@ export interface FeatureFlagDef {
   type: 'boolean' | 'string' | 'number' | 'json';
   salt: string;
   hash_attribute: string;
+  namespace_id?: string;
+  namespace_key?: string;
+  namespace_range?: [number, number];
   variants: FlagVariant[];
   config?: FlagConfig;
+}
+
+export interface CohortConditionDef {
+  kind: string;
+  property?: string;
+  operator?: string;
+  value?: unknown;
+}
+
+export interface CohortDef {
+  id: string;
+  definition: {
+    match?: string;
+    conditions?: CohortConditionDef[];
+  };
 }
 
 export interface SegmentDef {
@@ -67,6 +85,7 @@ export interface FlagDefinitionsBundle {
   version: number;
   flags: FeatureFlagDef[];
   segments: Record<string, SegmentDef>;
+  cohorts?: Record<string, CohortDef>;
   replay_enabled: boolean;
 }
 
@@ -103,7 +122,8 @@ export function evaluateFlagLocal(
   distinctId: string,
   properties: EventProperties = {},
   groups: Record<string, EventProperties> = {},
-  visited: Set<string> = new Set()
+  visited: Set<string> = new Set(),
+  cohortIds: Set<string> = new Set()
 ): LocalEvalResult {
   const cfg = flag.config;
   const offKey = cfg?.off_variant_key || flag.variants?.[0]?.key || 'false';
@@ -128,7 +148,7 @@ export function evaluateFlagLocal(
       if (visited.has(pre.flag_key) || !allFlags[pre.flag_key]) {
         return applyVar(base, flag, offKey, 'PREREQUISITE_FAILED', false);
       }
-      const pRes = evaluateFlagLocal(allFlags[pre.flag_key], allFlags, segments, distinctId, properties, groups, visited);
+      const pRes = evaluateFlagLocal(allFlags[pre.flag_key], allFlags, segments, distinctId, properties, groups, visited, cohortIds);
       const ok = pre.variant_key ? pRes.variant === pre.variant_key : pRes.enabled;
       if (!ok) return applyVar(base, flag, offKey, 'PREREQUISITE_FAILED', false);
     }
@@ -139,8 +159,19 @@ export function evaluateFlagLocal(
     if (val && val === ov.value) return applyVar(base, flag, ov.variant_key, 'OVERRIDE', true);
   }
 
+  if (flag.namespace_id && flag.namespace_range && flag.namespace_range.length === 2) {
+    const [startBps, endBps] = flag.namespace_range;
+    if (endBps > startBps && (startBps > 0 || endBps < 10000)) {
+      const nsKey = flag.namespace_key || flag.namespace_id;
+      const nsBucket = deterministicBucketBps(`ns:${flag.namespace_id}`, nsKey, hashVal);
+      if (nsBucket < startBps || nsBucket >= endBps) {
+        return applyVar(base, flag, offKey, 'NAMESPACE_EXCLUDED', false);
+      }
+    }
+  }
+
   for (const rule of cfg.rules || []) {
-    if (matchRule(rule, distinctId, properties, groups, segments)) {
+    if (matchRule(rule, distinctId, properties, groups, segments, cohortIds)) {
       if (rule.weights && Object.keys(rule.weights).length > 0) {
         const vk = pickWeighted(rule.weights, bucket, offKey);
         return applyVar(base, flag, vk, 'RULE_MATCH', vk !== offKey);
@@ -204,17 +235,46 @@ function resolveAttr(attr: string, distinctId: string, props: EventProperties, g
   return v !== undefined && v !== null ? String(v) : '';
 }
 
+export function resolvePropertyCohorts(
+  cohorts: Record<string, CohortDef> | undefined,
+  distinctId: string,
+  properties: EventProperties = {},
+  groups: Record<string, EventProperties> = {}
+): Set<string> {
+  const matched = new Set<string>();
+  if (!cohorts) return matched;
+  for (const [id, coh] of Object.entries(cohorts)) {
+    const conds = coh.definition?.conditions || [];
+    if (!conds.length || conds.some((c) => c.kind === 'event')) continue;
+    const isAny = (coh.definition?.match || '').toLowerCase() === 'any';
+    const check = (c: CohortConditionDef) =>
+      matchCond(
+        { source: c.kind === 'group_property' ? 'group' : 'user', property: c.property || '', operator: c.operator || 'equals', value: c.value },
+        distinctId,
+        properties,
+        groups,
+        {},
+        new Set()
+      );
+    if (isAny ? conds.some(check) : conds.every(check)) {
+      matched.add(id);
+    }
+  }
+  return matched;
+}
+
 function matchRule(
   rule: FlagRuleGroup,
   distinctId: string,
   props: EventProperties,
   groups: Record<string, EventProperties>,
-  segments: Record<string, SegmentDef>
+  segments: Record<string, SegmentDef>,
+  cohortIds: Set<string>
 ): boolean {
   if (rule.or_groups && rule.or_groups.length > 0) {
-    return rule.or_groups.some((grp) => grp.every((c) => matchCond(c, distinctId, props, groups, segments)));
+    return rule.or_groups.some((grp) => grp.every((c) => matchCond(c, distinctId, props, groups, segments, cohortIds)));
   }
-  return (rule.conditions || []).every((c) => matchCond(c, distinctId, props, groups, segments));
+  return (rule.conditions || []).every((c) => matchCond(c, distinctId, props, groups, segments, cohortIds));
 }
 
 function matchCond(
@@ -222,14 +282,17 @@ function matchCond(
   distinctId: string,
   props: EventProperties,
   groups: Record<string, EventProperties>,
-  segments: Record<string, SegmentDef>
+  segments: Record<string, SegmentDef>,
+  cohortIds: Set<string>
 ): boolean {
   const op = (c.operator || '').toLowerCase().trim();
   if (op === 'in_segment' || op === 'not_in_segment') {
     const seg = segments[String(c.value)];
-    const hit = seg ? matchSegment(seg, distinctId, props, groups, segments) : false;
+    const hit = seg ? matchSegment(seg, distinctId, props, groups, segments, cohortIds) : false;
     return op === 'in_segment' ? hit : !hit;
   }
+  if (op === 'in_cohort') return cohortIds.has(String(c.value));
+  if (op === 'not_in_cohort') return !cohortIds.has(String(c.value));
   if (op === 'in_group') return Boolean(groups[String(c.value)]);
 
   let raw: unknown;
@@ -311,12 +374,13 @@ function matchSegment(
   distinctId: string,
   props: EventProperties,
   groups: Record<string, EventProperties>,
-  segments: Record<string, SegmentDef>
+  segments: Record<string, SegmentDef>,
+  cohortIds: Set<string>
 ): boolean {
   if (seg.excluded_ids?.includes(distinctId)) return false;
   if (seg.included_ids?.includes(distinctId)) return true;
   if (seg.or_groups?.length) {
-    return seg.or_groups.some((g) => g.every((c) => matchCond(c, distinctId, props, groups, segments)));
+    return seg.or_groups.some((g) => g.every((c) => matchCond(c, distinctId, props, groups, segments, cohortIds)));
   }
-  return Boolean(seg.conditions?.length && seg.conditions.every((c) => matchCond(c, distinctId, props, groups, segments)));
+  return Boolean(seg.conditions?.length && seg.conditions.every((c) => matchCond(c, distinctId, props, groups, segments, cohortIds)));
 }

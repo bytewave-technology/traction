@@ -202,6 +202,20 @@ func EvaluateFlag(
 		addTrace("override", "No individual overrides matched", false)
 	}
 
+	// Mutual exclusion namespace range (if an experiment holds a slice of a namespace).
+	if f.NamespaceID != "" && f.NamespaceRange != nil {
+		startBps, endBps := f.NamespaceRange[0], f.NamespaceRange[1]
+		if endBps > startBps && (startBps > 0 || endBps < 10000) {
+			nsKey := firstNonEmpty(f.NamespaceKey, f.NamespaceID)
+			nsBucket := DeterministicBucketBps("ns:"+f.NamespaceID, nsKey, hashVal)
+			if nsBucket < startBps || nsBucket >= endBps {
+				addTrace("namespace", fmt.Sprintf("Bucket %d outside [%d, %d) in namespace %q", nsBucket, startBps, endBps, nsKey), false)
+				return applyVariant(res, f, offVariantKey(f, cfg), "NAMESPACE_EXCLUDED", false)
+			}
+			addTrace("namespace", fmt.Sprintf("Bucket %d inside [%d, %d) in namespace %q", nsBucket, startBps, endBps, nsKey), true)
+		}
+	}
+
 	// Targeting rules (first matching rule wins).
 	for idx, rule := range cfg.Rules {
 		if matchRuleGroup(rule, ec, segments) {

@@ -640,7 +640,54 @@ func (s *SQLiteStore) BuildDefinitionsBundle(ctx context.Context, envID string) 
 		nsMap[ns.ID] = ns
 	}
 
+	// Attach active experiment mutual-exclusion slices to their flags.
+	expRows, err := s.db.QueryContext(ctx,
+		`SELECT flag_id, namespace_id, namespace_start_bps, namespace_end_bps
+		 FROM experiments
+		 WHERE project_id = ? AND environment_id = ? AND namespace_id != '' AND status IN ('running', 'paused')`,
+		e.ProjectID, envID,
+	)
+	var nsHash int64
+	if err == nil {
+		type nsSlice struct {
+			nsID       string
+			start, end int
+		}
+		flagSlices := map[string]nsSlice{}
+		for expRows.Next() {
+			var fid, nsid string
+			var st, en int
+			if err := expRows.Scan(&fid, &nsid, &st, &en); err == nil && en > st {
+				flagSlices[fid] = nsSlice{nsID: nsid, start: st, end: en}
+				nsHash += int64(st)*31 + int64(en)*7 + int64(len(nsid))
+			}
+		}
+		expRows.Close()
+		nsHash += int64(len(flagSlices)) * 100003
+		for i := range flags {
+			if sl, ok := flagSlices[flags[i].ID]; ok {
+				flags[i].NamespaceID = sl.nsID
+				rng := [2]int{sl.start, sl.end}
+				flags[i].NamespaceRange = &rng
+			}
+			if flags[i].NamespaceID != "" {
+				if ns, ok := nsMap[flags[i].NamespaceID]; ok {
+					flags[i].NamespaceKey = ns.Key
+				}
+			}
+		}
+	} else {
+		for i := range flags {
+			if flags[i].NamespaceID != "" {
+				if ns, ok := nsMap[flags[i].NamespaceID]; ok {
+					flags[i].NamespaceKey = ns.Key
+				}
+			}
+		}
+	}
+
 	var maxVer int64
+	maxVer += nsHash
 	for _, f := range flags {
 		if f.Config != nil {
 			maxVer += int64(f.Config.Version)

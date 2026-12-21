@@ -165,3 +165,50 @@ func TestEvaluateFlagCycleSafeAndInvalidRegex(t *testing.T) {
 		t.Fatalf("expected cycle detection to fail safely, got %+v", res)
 	}
 }
+
+func TestEvaluateFlagNamespaceExclusion(t *testing.T) {
+	rng := [2]int{0, 5000}
+	flag := store.FeatureFlag{
+		Key:            "exp-checkout",
+		Type:           store.FlagTypeBoolean,
+		Salt:           "s_ns",
+		HashAttribute:  "distinct_id",
+		NamespaceID:    "ns_1",
+		NamespaceKey:   "checkout",
+		NamespaceRange: &rng,
+		Variants:       []store.FlagVariant{{Key: "false", Value: false}, {Key: "true", Value: true}},
+		Config: &store.FlagConfig{
+			Enabled:           true,
+			DefaultVariantKey: "true",
+			OffVariantKey:     "false",
+			RolloutBps:        10000,
+		},
+	}
+
+	var insideID, outsideID string
+	for i := 0; i < 500; i++ {
+		uid := fmt.Sprintf("user_ns_%d", i)
+		b := DeterministicBucketBps("ns:ns_1", "checkout", uid)
+		if b < 5000 && insideID == "" {
+			insideID = uid
+		}
+		if b >= 5000 && outsideID == "" {
+			outsideID = uid
+		}
+		if insideID != "" && outsideID != "" {
+			break
+		}
+	}
+	if insideID == "" || outsideID == "" {
+		t.Fatal("failed to find inside and outside namespace users")
+	}
+
+	inRes := EvaluateFlag(flag, nil, nil, EvalContext{DistinctID: insideID}, nil, true)
+	if !inRes.Enabled || inRes.Reason == "NAMESPACE_EXCLUDED" {
+		t.Fatalf("expected inside user to evaluate enabled, got %+v", inRes)
+	}
+	outRes := EvaluateFlag(flag, nil, nil, EvalContext{DistinctID: outsideID}, nil, true)
+	if outRes.Enabled || outRes.Reason != "NAMESPACE_EXCLUDED" || outRes.Variant != "false" {
+		t.Fatalf("expected outside user to be NAMESPACE_EXCLUDED off, got %+v", outRes)
+	}
+}

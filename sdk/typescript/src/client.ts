@@ -8,6 +8,7 @@ import {
 } from './types';
 import {
   evaluateFlagLocal,
+  resolvePropertyCohorts,
   type FeatureFlagDef,
   type FlagDefinitionsBundle,
   type LocalEvalResult,
@@ -265,13 +266,18 @@ export class Traction {
     distinctId: string,
     properties?: EventProperties,
     groups?: Record<string, EventProperties>,
-    defaultValue: unknown = false
+    defaultValue: unknown = false,
+    cohortIds?: Iterable<string>
   ): LocalEvalResult {
     const def = this.defsMap[flagKey];
     if (!def) {
       return { flagKey, enabled: Boolean(defaultValue), variant: String(defaultValue), value: defaultValue, reason: 'NOT_FOUND', version: 0 };
     }
-    const res = evaluateFlagLocal(def, this.defsMap, this.defs?.segments || {}, distinctId, properties, groups);
+    const cohorts = resolvePropertyCohorts(this.defs?.cohorts, distinctId, properties, groups);
+    if (cohortIds) {
+      for (const id of cohortIds) cohorts.add(id);
+    }
+    const res = evaluateFlagLocal(def, this.defsMap, this.defs?.segments || {}, distinctId, properties, groups, new Set(), cohorts);
     const expKey = `${distinctId}|${flagKey}|${res.variant}`;
     if (!this.exposed.has(expKey)) {
       if (this.exposed.size > 50000) this.exposed.clear();
@@ -338,6 +344,16 @@ export class Traction {
     }
     if (!distinctId?.trim()) {
       throw new TractionError('`distinctId` is required to evaluate feature flags.');
+    }
+
+    if (this.enableLocalEvaluation && this.defs) {
+      const cohorts = resolvePropertyCohorts(this.defs.cohorts, distinctId.trim(), properties, {});
+      const flags: Record<string, boolean> = {};
+      for (const f of this.defs.flags || []) {
+        const res = evaluateFlagLocal(f, this.defsMap, this.defs.segments || {}, distinctId.trim(), properties, {}, new Set(), cohorts);
+        flags[f.key] = res.enabled;
+      }
+      return { flags, replayEnabled: Boolean(this.defs.replay_enabled) };
     }
 
     const cacheKey = this.flagCacheTtlMs > 0 ? makeFlagCacheKey(distinctId, properties) : '';

@@ -81,3 +81,31 @@ func TestInverseNormalCDF(t *testing.T) {
 		t.Fatalf("expected ~1.96, got %f", z95)
 	}
 }
+
+func TestCompareRatio(t *testing.T) {
+	// Control: 500 users, mean num=1.0, mean den=10.0 -> ratio=0.10
+	// Treatment: 500 users, mean num=1.5, mean den=10.0 -> ratio=0.15 (+50% lift)
+	n := int64(500)
+	// Let num_i and den_i vary cleanly around means with low variance
+	sumNumC, sumNumSqC := float64(n)*1.0, float64(n-1)*0.25+float64(n)*1.0
+	sumDenC, sumDenSqC := float64(n)*10.0, float64(n-1)*1.0+float64(n)*100.0
+	crossC := float64(n) * 10.0
+
+	sumNumV, sumNumSqV := float64(n)*1.5, float64(n-1)*0.25+float64(n)*2.25
+	sumDenV, sumDenSqV := float64(n)*10.0, float64(n-1)*1.0+float64(n)*100.0
+	crossV := float64(n) * 15.0
+
+	res := CompareRatio("treatment", n, sumNumC, sumNumSqC, sumDenC, sumDenSqC, crossC, n, sumNumV, sumNumSqV, sumDenV, sumDenSqV, crossV, 0.05, false)
+	if math.Abs(res.RateOrMean-0.15) > 0.001 || math.Abs(res.ControlRateOrMean-0.10) > 0.001 {
+		t.Fatalf("unexpected ratios: ctrl=%f var=%f", res.ControlRateOrMean, res.RateOrMean)
+	}
+	if !res.Significant || !res.IsWinner || res.RelativeLiftPct < 49 || res.RelativeLiftPct > 51 {
+		t.Fatalf("expected significant ~50%% winner, got %+v", res)
+	}
+
+	// Zero denominator must be safe (no panic, no NaN).
+	zero := CompareRatio("treatment", 10, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0.05, false)
+	if math.IsNaN(zero.PValue) || math.IsNaN(zero.RateOrMean) || zero.Significant {
+		t.Fatalf("expected safe zero-denominator result, got %+v", zero)
+	}
+}

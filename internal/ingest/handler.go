@@ -41,7 +41,14 @@ type Handler struct {
 	keyCache    map[string]*store.APIKeyContext
 	settingsMu  sync.RWMutex
 	settingsMap map[string]*store.ProjectSettings
-	groupIdx    sync.Map // projectID + "\x00" + group type -> events column index
+	cohortCacheMu sync.RWMutex
+	cohortCache   map[string]cachedCohort
+	groupIdx      sync.Map // projectID + "\x00" + group type -> events column index
+}
+
+type cachedCohort struct {
+	members   map[string]bool
+	expiresAt time.Time
 }
 
 func NewHandler(bundle *store.Bundle, flusher *BatchFlusher, evaluator *flags.Evaluator, meter *metering.Meter, hub *flags.StreamHub, wh *webhooks.Dispatcher) *Handler {
@@ -58,6 +65,7 @@ func NewHandler(bundle *store.Bundle, flusher *BatchFlusher, evaluator *flags.Ev
 		webhooks:    wh,
 		keyCache:    map[string]*store.APIKeyContext{},
 		settingsMap: map[string]*store.ProjectSettings{},
+		cohortCache: map[string]cachedCohort{},
 	}
 }
 
@@ -275,7 +283,8 @@ func (h *Handler) acceptBatch(w http.ResponseWriter, r *http.Request, apiKey str
 		})
 	}
 
-	h.syncIdentityEvents(r, proj.ID, batch)
+	h.syncIdentityEvents(r, proj.ID, cookielessID, batch)
+	h.syncPostHogExceptions(r, akc, batch)
 	accepted := h.flusher.Enqueue(batch)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":   "queued",

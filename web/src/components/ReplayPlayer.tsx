@@ -7,9 +7,10 @@ import { Switch } from '@/components/ui/switch';
 
 interface ReplayPlayerProps {
   events: unknown[];
+  jumpTo?: { offsetMs: number; seq: number } | null;
 }
 
-export function ReplayPlayer({ events }: ReplayPlayerProps) {
+export function ReplayPlayer({ events, jumpTo }: ReplayPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<InstanceType<typeof rrwebPlayer> | null>(null);
   const [speed, setSpeed] = useState<number>(1);
@@ -54,6 +55,16 @@ export function ReplayPlayer({ events }: ReplayPlayerProps) {
       if (el) el.innerHTML = '';
     };
   }, [events]);
+
+  useEffect(() => {
+    if (!jumpTo || !playerRef.current) return;
+    try {
+      playerRef.current.goto(Math.max(0, Math.round(jumpTo.offsetMs)), true);
+      setPlaying(true);
+    } catch {
+      // ignore invalid offset
+    }
+  }, [jumpTo]);
 
   const handleSpeedChange = (nextSpeed: number) => {
     setSpeed(nextSpeed);

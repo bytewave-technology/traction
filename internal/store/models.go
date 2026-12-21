@@ -199,8 +199,10 @@ type FeatureFlag struct {
 	ArchivedAt    *time.Time    `json:"archived_at,omitempty"`
 	Salt          string        `json:"salt"`
 	HashAttribute string        `json:"hash_attribute"` // default "distinct_id"
-	NamespaceID   string        `json:"namespace_id,omitempty"`
-	Variants      []FlagVariant `json:"variants"`
+	NamespaceID    string        `json:"namespace_id,omitempty"`
+	NamespaceKey   string        `json:"namespace_key,omitempty"`
+	NamespaceRange *[2]int       `json:"namespace_range,omitempty"`
+	Variants       []FlagVariant `json:"variants"`
 	Config        *FlagConfig   `json:"config,omitempty"`
 	EvalCount7d   int64         `json:"eval_count_7d"`
 	LastEvalAt    *time.Time    `json:"last_eval_at,omitempty"`
@@ -344,6 +346,8 @@ type ExperimentRawVariantData struct {
 	Sum         float64
 	SumSquares  float64
 	DenomSum    float64
+	DenomSumSq  float64
+	CrossSum    float64
 	Values      []float64
 }
 
@@ -747,6 +751,7 @@ type ExperimentStore interface {
 	DeleteMetric(ctx context.Context, projectID, metricID string) error
 
 	ListExperiments(ctx context.Context, projectID string) ([]Experiment, error)
+	ListRunningGuardrailExperiments(ctx context.Context) ([]Experiment, error)
 	GetExperiment(ctx context.Context, projectID, expID string) (*Experiment, error)
 	CreateExperiment(ctx context.Context, exp *Experiment) error
 	UpdateExperiment(ctx context.Context, exp *Experiment) error

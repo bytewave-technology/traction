@@ -190,6 +190,7 @@ func (s *Server) handleCreateCohort(w http.ResponseWriter, r *http.Request) {
 	if members, err := s.bundle.Identity.EvaluateCohortMembers(r.Context(), projectID, c.Definition); err == nil {
 		c.MemberCount = int64(len(members))
 	}
+	s.ingestH.InvalidateCohorts(projectID)
 	s.streamHub.PublishAll("cohort_updated")
 	writeJSON(w, http.StatusCreated, map[string]any{"cohort": c})
 }
@@ -229,6 +230,7 @@ func (s *Server) handleUpdateCohort(w http.ResponseWriter, r *http.Request) {
 		handleStoreErr(w, err)
 		return
 	}
+	s.ingestH.InvalidateCohorts(projectID)
 	s.streamHub.PublishAll("cohort_updated")
 	writeJSON(w, http.StatusOK, map[string]any{"cohort": existing})
 }
@@ -244,6 +246,7 @@ func (s *Server) handleDeleteCohort(w http.ResponseWriter, r *http.Request) {
 		handleStoreErr(w, err)
 		return
 	}
+	s.ingestH.InvalidateCohorts(projectID)
 	s.streamHub.PublishAll("cohort_updated")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

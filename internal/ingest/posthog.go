@@ -143,7 +143,8 @@ func toRawEvent(ev postHogEvent) rawEventPayload {
 	}
 	// A server sending for someone else: the request's address is the
 	// server's, so it says nothing about the person's country.
-	if _, onBehalf := props["$ip"]; onBehalf || props["$geoip_disable"] == true || str(props["$lib"]) != "web" {
+	lib := str(props["$lib"])
+	if _, onBehalf := props["$ip"]; onBehalf || props["$geoip_disable"] == true || (lib != "" && lib != "web") {
 		country := strings.ToUpper(str(props["$geoip_country_code"]))
 		raw.Country = &country
 	}
@@ -280,8 +281,13 @@ func (h *Handler) evaluateFlags(r *http.Request, akc *store.APIKeyContext, disti
 		merged[k] = v
 	}
 	cohortIDs := map[string]bool{}
-	for cid, coh := range bundle.Cohorts {
-		if members, err := h.identity.EvaluateCohortMembers(r.Context(), akc.Project.ID, coh.Definition); err == nil && members[distinctID] {
+	referenced := referencedCohortIDs(bundle)
+	for cid := range referenced {
+		coh, ok := bundle.Cohorts[cid]
+		if !ok {
+			continue
+		}
+		if members := h.cohortMembersCached(r, akc.Project.ID, cid, coh.Definition); members[distinctID] {
 			cohortIDs[cid] = true
 		}
 	}
@@ -291,6 +297,134 @@ func (h *Handler) evaluateFlags(r *http.Request, akc *store.APIKeyContext, disti
 		Groups:     groups,
 		CohortIDs:  cohortIDs,
 	}, false)
+}
+
+const cohortCacheTTL = 30 * time.Second
+
+func (h *Handler) cohortMembersCached(r *http.Request, projectID, cohortID string, def store.CohortDefinition) map[string]bool {
+	key := projectID + "\x00" + cohortID
+	now := time.Now()
+	h.cohortCacheMu.RLock()
+	entry, ok := h.cohortCache[key]
+	h.cohortCacheMu.RUnlock()
+	if ok && now.Before(entry.expiresAt) {
+		return entry.members
+	}
+	members, err := h.identity.EvaluateCohortMembers(r.Context(), projectID, def)
+	if err != nil {
+		return nil
+	}
+	h.cohortCacheMu.Lock()
+	h.cohortCache[key] = cachedCohort{members: members, expiresAt: now.Add(cohortCacheTTL)}
+	h.cohortCacheMu.Unlock()
+	return members
+}
+
+func referencedCohortIDs(bundle *store.FlagDefinitionsBundle) map[string]bool {
+	out := map[string]bool{}
+	scan := func(conds []store.FlagCondition) {
+		for _, c := range conds {
+			op := strings.ToLower(strings.TrimSpace(c.Operator))
+			if op == "in_cohort" || op == "not_in_cohort" {
+				if id := str(c.Value); id != "" {
+					out[id] = true
+				}
+			}
+		}
+	}
+	for _, f := range bundle.Flags {
+		if f.Config == nil {
+			continue
+		}
+		for _, rule := range f.Config.Rules {
+			scan(rule.Conditions)
+			for _, g := range rule.OrGroups {
+				scan(g)
+			}
+		}
+	}
+	for _, seg := range bundle.Segments {
+		scan(seg.Conditions)
+		for _, g := range seg.OrGroups {
+			scan(g)
+		}
+	}
+	return out
+}
+
+// syncPostHogExceptions routes PostHog $exception events into Traction Error Tracking.
+func (h *Handler) syncPostHogExceptions(r *http.Request, akc *store.APIKeyContext, events []store.Event) {
+	if h.obs == nil {
+		return
+	}
+	for _, ev := range events {
+		if ev.EventName != "$exception" {
+			continue
+		}
+		var props map[string]any
+		_ = json.Unmarshal([]byte(ev.PropertiesJSON), &props)
+		if props == nil {
+			continue
+		}
+		errType := str(props["$exception_type"])
+		errMsg := str(props["$exception_message"])
+		stack := str(props["$exception_stack_trace_raw"])
+		var frames []store.ErrorFrame
+
+		if list, ok := props["$exception_list"].([]any); ok && len(list) > 0 {
+			if first, ok := list[0].(map[string]any); ok {
+				if errType == "" {
+					errType = str(first["type"])
+				}
+				if errMsg == "" {
+					errMsg = str(first["value"])
+				}
+				if stObj, ok := first["stacktrace"].(map[string]any); ok {
+					if rawFrames, ok := stObj["frames"].([]any); ok {
+						for _, rf := range rawFrames {
+							if fm, ok := rf.(map[string]any); ok {
+								ln, _ := fm["lineno"].(float64)
+								col, _ := fm["colno"].(float64)
+								frames = append(frames, store.ErrorFrame{
+									Filename: str(fm["filename"]),
+									Function: str(fm["function"]),
+									Line:     int(ln),
+									Col:      int(col),
+								})
+							}
+						}
+					}
+				}
+			}
+		}
+		if errMsg == "" {
+			errMsg = "Unhandled exception"
+		}
+		if errType == "" {
+			errType = "Error"
+		}
+		release := firstNonEmpty(str(props["$release"]), str(props["release"]))
+		activeFlags, _ := props["$active_feature_flags"].(map[string]any)
+		if len(frames) == 0 && stack != "" {
+			frames = ParseStackFrames(stack)
+		}
+		frames = SymbolicateFrames(r.Context(), h.obs, akc.Project.ID, release, frames)
+		_, _ = h.recordError(r.Context(), akc.Project.ID, errorRecordInput{
+			Type:        errType,
+			Message:     errMsg,
+			StackTrace:  stack,
+			Frames:      frames,
+			DistinctID:  ev.DistinctID,
+			SessionID:   ev.SessionID,
+			URL:         ev.URL,
+			Browser:     ev.Browser,
+			OS:          ev.OS,
+			Release:     release,
+			ActiveFlags: activeFlags,
+			Context:     map[string]any{"source": "posthog_exception"},
+			Timestamp:   ev.Timestamp,
+		})
+	}
 }
 
 func normalizeTimestamp(ts string) string {
