@@ -1,0 +1,104 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/traction-analytics/traction/internal/billing"
+	"github.com/traction-analytics/traction/internal/config"
+	"github.com/traction-analytics/traction/internal/flags"
+	"github.com/traction-analytics/traction/internal/ingest"
+	"github.com/traction-analytics/traction/internal/metering"
+	"github.com/traction-analytics/traction/internal/server"
+	"github.com/traction-analytics/traction/internal/store"
+	_ "github.com/traction-analytics/traction/internal/store/sqlite"
+	"github.com/traction-analytics/traction/internal/webembed"
+)
+
+func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	cfg := config.Load()
+	slog.Info("starting Traction",
+		"port", cfg.Port,
+		"mode", cfg.Mode,
+		"env", cfg.AppEnv,
+		"self_hosted", cfg.SelfHosted,
+		"db_path", cfg.DBPath,
+		"replay_dir", cfg.ReplayDir,
+	)
+
+	bundle, err := store.Open(cfg.Mode, cfg.DBPath, cfg.ReplayDir)
+	if err != nil {
+		slog.Error("failed to initialize storage", "err", err)
+		os.Exit(1)
+	}
+	defer func() {
+		if err := bundle.Close(); err != nil {
+			slog.Error("error closing storage", "err", err)
+		}
+	}()
+
+	flusher := ingest.NewBatchFlusher(bundle.Events, ingest.DefaultMaxBatchSize, ingest.DefaultFlushInterval)
+	evaluator := flags.NewEvaluator(bundle.Meta)
+	meter := metering.NewMeter(bundle.Meta, cfg.SelfHosted)
+	billingSvc := billing.NewService(cfg, bundle.Meta)
+
+	webFS, err := webembed.DistFS()
+	if err != nil {
+		slog.Error("failed loading embedded frontend", "err", err)
+		os.Exit(1)
+	}
+
+	srv := server.New(cfg, bundle, flusher, evaluator, meter, billingSvc, webFS)
+	defer srv.Close()
+
+	httpServer := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("Traction listening", "url", "http://localhost:"+cfg.Port)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		slog.Info("shutdown signal received; draining buffers", "signal", sig.String())
+	case err := <-errCh:
+		slog.Error("http server fatal error", "err", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		slog.Error("http server shutdown error", "err", err)
+	}
+	if err := flusher.Shutdown(shutdownCtx); err != nil {
+		slog.Error("batch flusher shutdown error", "err", err)
+	}
+	if err := meter.Shutdown(shutdownCtx); err != nil {
+		slog.Error("metering shutdown error", "err", err)
+	}
+
+	slog.Info("Traction stopped cleanly", "total_events_flushed", flusher.Stats().TotalFlushed)
+}

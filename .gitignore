@@ -1,0 +1,10 @@
+bin/
+data/
+web/node_modules/
+internal/webembed/dist/*
+!internal/webembed/dist/index.html
+*.db
+*.db-wal
+*.db-shm
+*.tsbuildinfo
+.env

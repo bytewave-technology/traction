@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a7bff"/>
+      <stop offset="1" stop-color="#2443c4"/>
+    </linearGradient>
+    <clipPath id="ramp">
+      <path d="M0 46A46 46 0 0 0 46 0H52a12 12 0 0 1 12 12V52a12 12 0 0 1-12 12H12A12 12 0 0 1 0 52Z"/>
+    </clipPath>
+  </defs>
+  <rect width="64" height="64" rx="18" fill="url(#bg)"/>
+  <g transform="translate(15 15) scale(.53)">
+    <g clip-path="url(#ramp)" fill="#fff">
+      <rect y="0" width="64" height="7"/>
+      <rect y="11" width="64" height="8"/>
+      <rect y="23" width="64" height="9"/>
+      <rect y="36" width="64" height="10"/>
+      <rect y="50" width="64" height="14"/>
+    </g>
+  </g>
+</svg>

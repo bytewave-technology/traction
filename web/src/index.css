@@ -1,0 +1,95 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg: #FAFAFB;
+    --surface: #FFFFFF;
+    --surface-elevated: #F4F5F7;
+    --border: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --fg: #0D0F12;
+    --fg-muted: #555B66;
+    --fg-subtle: #8A909B;
+    --primary: #4A7BFF;
+    --primary-dark: #2443C4;
+  }
+
+  .dark {
+    --bg: #08090A;
+    --surface: #0F1012;
+    --surface-elevated: #141518;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --fg: #F2F3F5;
+    --fg-muted: #9398A2;
+    --fg-subtle: #5E636E;
+    --primary: #4A7BFF;
+    --primary-dark: #2443C4;
+  }
+
+  * {
+    border-color: var(--border);
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--fg);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hairline {
+  border: 1px solid var(--border);
+}
+
+.hairline-b {
+  border-bottom: 1px solid var(--border);
+}
+
+.hairline-t {
+  border-top: 1px solid var(--border);
+}
+
+.hairline-r {
+  border-right: 1px solid var(--border);
+}
+
+.hairline-l {
+  border-left: 1px solid var(--border);
+}
+
+.kbd-badge {
+  @apply inline-flex items-center justify-center rounded border border-border bg-surface-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted leading-none;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.35);
+}
+
+/* Command menu styling */
+[cmdk-root] {
+  width: 100%;
+}
+[cmdk-item][data-selected='true'] {
+  background-color: rgba(74, 123, 255, 0.14);
+  color: var(--fg);
+}
