@@ -294,9 +294,39 @@ func (h *Handler) evaluateFlags(r *http.Request, akc *store.APIKeyContext, disti
 	return flags.EvaluateAll(bundle, flags.EvalContext{
 		DistinctID: distinctID,
 		Properties: merged,
-		Groups:     groups,
+		Groups:     h.withStoredGroups(r, akc.Project.ID, groups),
 		CohortIDs:  cohortIDs,
 	}, false)
+}
+
+// withStoredGroups adds what Traction knows of each group ($groupidentify)
+// under what the request says of it: a rule on a workspace's plan works
+// whether the caller sends the plan or only the workspace's key.
+func (h *Handler) withStoredGroups(r *http.Request, projectID string, groups map[string]map[string]any) map[string]map[string]any {
+	if len(groups) == 0 || h.identity == nil {
+		return groups
+	}
+	out := make(map[string]map[string]any, len(groups))
+	for gType, given := range groups {
+		// A group type asked about is one the project has: the rule editor
+		// offers it even before an event names it.
+		if gt := strings.ToLower(strings.TrimSpace(gType)); gt != "" {
+			h.groupIndex(r, projectID, gt)
+		}
+		props := map[string]any{}
+		if key := str(given["group_key"]); key != "" {
+			if g, err := h.identity.GetGroup(r.Context(), projectID, gType, key); err == nil && g != nil {
+				for k, v := range g.Properties {
+					props[k] = v
+				}
+			}
+		}
+		for k, v := range given {
+			props[k] = v
+		}
+		out[gType] = props
+	}
+	return out
 }
 
 const cohortCacheTTL = 30 * time.Second

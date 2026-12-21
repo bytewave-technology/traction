@@ -66,6 +66,7 @@ export function FlagsPage() {
   const [envId, setEnvId] = useState('');
   const [flags, setFlags] = useState<FeatureFlag[]>([]);
   const [segments, setSegments] = useState<FlagSegment[]>([]);
+  const [groupTypes, setGroupTypes] = useState<string[]>([]);
   const [copiedKey, setCopiedKey] = useState('');
 
   // Create / Edit Modal
@@ -111,6 +112,15 @@ export function FlagsPage() {
   const [pgResult, setPgResult] = useState<EvalTraceResult | null>(null);
   const [pgAll, setPgAll] = useState<Record<string, EvalTraceResult> | null>(null);
 
+  // A condition reads the person's properties, or a group's ("group:workspace"):
+  // every condition of a rule must hold.
+  const sourcesFor = (current?: string) => {
+    const known = groupTypes.map((g) => `group:${g}`);
+    return current && current.startsWith('group:') && !known.includes(current) ? [...known, current] : known;
+  };
+  const setCondition = (rIdx: number, cIdx: number, change: Partial<FlagCondition>) =>
+    setRulesVal((p) => p.map((x, j) => (j === rIdx ? { ...x, conditions: x.conditions.map((cc, k) => (k === cIdx ? { ...cc, ...change } : cc)) } : x)));
+
   const loadEnvs = useCallback(async () => {
     if (!currentProject) return;
     const res = await api.listEnvironments(currentProject.id);
@@ -123,12 +133,14 @@ export function FlagsPage() {
 
   const loadData = useCallback(async () => {
     if (!currentProject || !envId) return;
-    const [fRes, sRes] = await Promise.all([
+    const [fRes, sRes, gRes] = await Promise.all([
       api.listFlags(currentProject.id, envId),
       api.listSegments(currentProject.id),
+      api.listGroupTypes(currentProject.id).catch(() => ({ group_types: [] })),
     ]);
     setFlags(fRes.flags || []);
     setSegments(sRes.segments || []);
+    setGroupTypes((gRes.group_types || []).map((g) => g.group_type));
   }, [currentProject, envId]);
 
   useEffect(() => {
@@ -856,13 +868,40 @@ if client.IsFeatureEnabled("${flags[0]?.key || 'my-flag'}", "org_42", props, fal
                   </div>
                   {(r.conditions || []).map((c, cIdx) => (
                     <div key={cIdx} className="flex items-center gap-2">
+                      <select
+                        aria-label="Whose property"
+                        value={c.source || ''}
+                        onChange={(e) => setCondition(rIdx, cIdx, { source: e.target.value || undefined })}
+                        className="h-8 rounded border border-border bg-surface px-2 font-mono text-xs"
+                      >
+                        <option value="">person</option>
+                        {sourcesFor(c.source).map((s) => <option key={s} value={s}>{s}</option>)}
+                      </select>
                       <Input value={c.property} onChange={(e) => setRulesVal((p) => p.map((x, j) => (j === rIdx ? { ...x, conditions: x.conditions.map((cc, k) => (k === cIdx ? { ...cc, property: e.target.value } : cc)) } : x)))} placeholder="property" className="font-mono" />
                       <select value={c.operator} onChange={(e) => setRulesVal((p) => p.map((x, j) => (j === rIdx ? { ...x, conditions: x.conditions.map((cc, k) => (k === cIdx ? { ...cc, operator: e.target.value } : cc)) } : x)))} className="h-8 rounded border border-border bg-surface px-2 font-mono text-xs">
                         {OPERATORS.map((op) => <option key={op} value={op}>{op}</option>)}
                       </select>
                       <Input value={String(c.value ?? '')} onChange={(e) => setRulesVal((p) => p.map((x, j) => (j === rIdx ? { ...x, conditions: x.conditions.map((cc, k) => (k === cIdx ? { ...cc, value: e.target.value } : cc)) } : x)))} placeholder="value" className="font-mono" />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="Remove condition"
+                        disabled={(r.conditions || []).length <= 1}
+                        onClick={() => setRulesVal((p) => p.map((x, j) => (j === rIdx ? { ...x, conditions: x.conditions.filter((_, k) => k !== cIdx) } : x)))}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
                   ))}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setRulesVal((p) => p.map((x, j) => (j === rIdx ? { ...x, conditions: [...(x.conditions || []), { property: '', operator: 'equals', value: '' }] } : x)))}
+                  >
+                    <Plus className="h-3 w-3" /> And condition
+                  </Button>
                 </div>
               ))}
             </div>
