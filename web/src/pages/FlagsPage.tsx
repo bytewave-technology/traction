@@ -309,9 +309,12 @@ if (window.traction.isFeatureEnabled('${flags[0]?.key || 'new-dashboard'}')) {
                   autoFocus
                 />
               </div>
-              <div className="flex items-end justify-between rounded-md border border-border bg-background px-3 py-2">
-                <span className="text-xs text-muted">Enabled</span>
-                <Switch checked={enabledVal} onCheckedChange={setEnabledVal} />
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted">Status</label>
+                <div className="flex h-8 items-center justify-between rounded-md border border-border bg-background px-3">
+                  <span className="text-xs text-foreground">{enabledVal ? 'Enabled' : 'Disabled'}</span>
+                  <Switch checked={enabledVal} onCheckedChange={setEnabledVal} />
+                </div>
               </div>
             </div>
 

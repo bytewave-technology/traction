@@ -4,27 +4,41 @@
 
 @layer base {
   :root {
-    --bg: #FAFAFB;
-    --surface: #FFFFFF;
-    --surface-elevated: #F4F5F7;
+    --bg-rgb: 250 250 251;
+    --surface-rgb: 255 255 255;
+    --surface-elevated-rgb: 244 245 247;
+    --fg-rgb: 13 15 18;
+    --fg-muted-rgb: 85 91 102;
+    --fg-subtle-rgb: 138 144 155;
+
+    --bg: rgb(var(--bg-rgb));
+    --surface: rgb(var(--surface-rgb));
+    --surface-elevated: rgb(var(--surface-elevated-rgb));
     --border: rgba(15, 23, 42, 0.09);
     --border-strong: rgba(15, 23, 42, 0.16);
-    --fg: #0D0F12;
-    --fg-muted: #555B66;
-    --fg-subtle: #8A909B;
+    --fg: rgb(var(--fg-rgb));
+    --fg-muted: rgb(var(--fg-muted-rgb));
+    --fg-subtle: rgb(var(--fg-subtle-rgb));
     --primary: #4A7BFF;
     --primary-dark: #2443C4;
   }
 
   .dark {
-    --bg: #08090A;
-    --surface: #0F1012;
-    --surface-elevated: #141518;
+    --bg-rgb: 8 9 10;
+    --surface-rgb: 15 16 18;
+    --surface-elevated-rgb: 20 21 24;
+    --fg-rgb: 242 243 245;
+    --fg-muted-rgb: 147 152 162;
+    --fg-subtle-rgb: 94 99 110;
+
+    --bg: rgb(var(--bg-rgb));
+    --surface: rgb(var(--surface-rgb));
+    --surface-elevated: rgb(var(--surface-elevated-rgb));
     --border: rgba(255, 255, 255, 0.08);
     --border-strong: rgba(255, 255, 255, 0.15);
-    --fg: #F2F3F5;
-    --fg-muted: #9398A2;
-    --fg-subtle: #5E636E;
+    --fg: rgb(var(--fg-rgb));
+    --fg-muted: rgb(var(--fg-muted-rgb));
+    --fg-subtle: rgb(var(--fg-subtle-rgb));
     --primary: #4A7BFF;
     --primary-dark: #2443C4;
   }
