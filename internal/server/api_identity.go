@@ -60,13 +60,13 @@ func (s *Server) handleGetPerson(w http.ResponseWriter, r *http.Request) {
 
 	// Evaluate flags for this person in the default environment.
 	evaluated := map[string]flags.EvaluationResult{}
-	if envs, err := s.bundle.FlagsV2.ListEnvironments(r.Context(), projectID); err == nil && len(envs) > 0 {
-		if bundle, err := s.evaluator.LoadEnvBundle(r.Context(), s.bundle.FlagsV2, envs[0].ID); err == nil {
+	if envs, err := s.bundle.Flags.ListEnvironments(r.Context(), projectID); err == nil && len(envs) > 0 {
+		if bundle, err := s.evaluator.LoadEnvBundle(r.Context(), envs[0].ID); err == nil {
 			did := p.ID
 			if len(p.DistinctIDs) > 0 {
 				did = p.DistinctIDs[len(p.DistinctIDs)-1]
 			}
-			evaluated = flags.EvaluateAllV2(bundle, flags.EvalContext{DistinctID: did, Properties: p.Properties}, false)
+			evaluated = flags.EvaluateAll(bundle, flags.EvalContext{DistinctID: did, Properties: p.Properties}, false)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"person": p, "events": events, "flags": evaluated})
@@ -89,6 +89,20 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"groups": list, "total": total})
+}
+
+func (s *Server) handleListGroupTypes(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectId")
+	if _, _, err := s.requireProjectRole(r, projectID, store.RoleViewer); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	types, err := s.bundle.Identity.ListGroupTypes(r.Context(), projectID)
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"group_types": types})
 }
 
 func (s *Server) handleUpsertGroup(w http.ResponseWriter, r *http.Request) {

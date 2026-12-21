@@ -32,7 +32,7 @@ export interface FlagPrerequisite {
   variant_key?: string;
 }
 
-export interface FlagConfigV2 {
+export interface FlagConfig {
   enabled: boolean;
   default_variant_key: string;
   off_variant_key: string;
@@ -50,7 +50,7 @@ export interface FeatureFlagDef {
   salt: string;
   hash_attribute: string;
   variants: FlagVariant[];
-  config?: FlagConfigV2;
+  config?: FlagConfig;
 }
 
 export interface SegmentDef {

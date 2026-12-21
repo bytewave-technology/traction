@@ -116,8 +116,9 @@ func (s *SQLiteStore) RotateEnvironmentKeys(ctx context.Context, projectID, envI
 	return env, nil
 }
 
-// ResolveAPIKey identifies whether a key belongs to an environment or legacy project key,
-// and explicitly records whether it is a secret (sk_*) or public (pk_*) key.
+// ResolveAPIKey finds the environment a key belongs to (the default
+// environment holds the project's own keys) and whether it is the secret
+// (sk_*) or the public (pk_*) one.
 func (s *SQLiteStore) ResolveAPIKey(ctx context.Context, apiKey string) (*store.APIKeyContext, error) {
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
@@ -147,33 +148,15 @@ func (s *SQLiteStore) ResolveAPIKey(ctx context.Context, apiKey string) (*store.
 			Key:         apiKey,
 		}, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
 	}
-
-	// Fallback to legacy project keys.
-	proj, pErr := s.GetProjectByAPIKey(ctx, apiKey)
-	if pErr != nil {
-		return nil, pErr
-	}
-	defEnv, _ := s.GetEnvironmentByKey(ctx, proj.ID, "production")
-	if defEnv == nil {
-		envs, _ := s.ListEnvironments(ctx, proj.ID)
-		if len(envs) > 0 {
-			defEnv = &envs[0]
-		}
-	}
-	return &store.APIKeyContext{
-		Project:     proj,
-		Environment: defEnv,
-		IsSecret:    apiKey == proj.SecretAPIKey,
-		Key:         apiKey,
-	}, nil
+	return nil, err
 }
 
-// --- Feature Flags v2 ---
+// --- Feature Flags ---
 
-func (s *SQLiteStore) ListFlagsV2(ctx context.Context, projectID, envID string, includeArchived bool) ([]store.FeatureFlagV2, error) {
+func (s *SQLiteStore) ListFlags(ctx context.Context, projectID, envID string, includeArchived bool) ([]store.FeatureFlag, error) {
 	if envID == "" {
 		if envs, err := s.ListEnvironments(ctx, projectID); err == nil && len(envs) > 0 {
 			envID = envs[0].ID
@@ -187,7 +170,7 @@ func (s *SQLiteStore) ListFlagsV2(ctx context.Context, projectID, envID string, 
 		`SELECT id, project_id, key, name, description, type, tags_json, owner,
 		        is_kill_switch, temporary, expires_at, archived_at, salt, hash_attribute, namespace_id,
 		        variants_json, created_at, updated_at
-		 FROM feature_flags_v2 `+where+` ORDER BY created_at DESC`,
+		 FROM feature_flags `+where+` ORDER BY created_at DESC`,
 		projectID,
 	)
 	if err != nil {
@@ -195,9 +178,9 @@ func (s *SQLiteStore) ListFlagsV2(ctx context.Context, projectID, envID string, 
 	}
 	defer rows.Close()
 
-	flags := make([]store.FeatureFlagV2, 0)
+	flags := make([]store.FeatureFlag, 0)
 	for rows.Next() {
-		f, err := scanFlagV2Row(rows)
+		f, err := scanFlagRow(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -208,7 +191,7 @@ func (s *SQLiteStore) ListFlagsV2(ctx context.Context, projectID, envID string, 
 	}
 
 	// Load configs for target env.
-	cfgMap := map[string]*store.FlagConfigV2{}
+	cfgMap := map[string]*store.FlagConfig{}
 	if envID != "" {
 		cRows, err := s.db.QueryContext(ctx,
 			`SELECT id, flag_id, environment_id, enabled, default_variant_key, off_variant_key,
@@ -288,15 +271,15 @@ func (s *SQLiteStore) ListFlagsV2(ctx context.Context, projectID, envID string, 
 	return flags, nil
 }
 
-func (s *SQLiteStore) GetFlagV2(ctx context.Context, projectID, flagID, envID string) (*store.FeatureFlagV2, error) {
+func (s *SQLiteStore) GetFlag(ctx context.Context, projectID, flagID, envID string) (*store.FeatureFlag, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, project_id, key, name, description, type, tags_json, owner,
 		        is_kill_switch, temporary, expires_at, archived_at, salt, hash_attribute, namespace_id,
 		        variants_json, created_at, updated_at
-		 FROM feature_flags_v2 WHERE project_id = ? AND id = ?`,
+		 FROM feature_flags WHERE project_id = ? AND id = ?`,
 		projectID, flagID,
 	)
-	f, err := scanFlagV2Single(row)
+	f, err := scanFlagSingle(row)
 	if err != nil {
 		return nil, err
 	}
@@ -311,15 +294,15 @@ func (s *SQLiteStore) GetFlagV2(ctx context.Context, projectID, flagID, envID st
 	return f, nil
 }
 
-func (s *SQLiteStore) GetFlagV2ByKey(ctx context.Context, projectID, flagKey, envID string) (*store.FeatureFlagV2, error) {
+func (s *SQLiteStore) GetFlagByKey(ctx context.Context, projectID, flagKey, envID string) (*store.FeatureFlag, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, project_id, key, name, description, type, tags_json, owner,
 		        is_kill_switch, temporary, expires_at, archived_at, salt, hash_attribute, namespace_id,
 		        variants_json, created_at, updated_at
-		 FROM feature_flags_v2 WHERE project_id = ? AND key = ?`,
+		 FROM feature_flags WHERE project_id = ? AND key = ?`,
 		projectID, flagKey,
 	)
-	f, err := scanFlagV2Single(row)
+	f, err := scanFlagSingle(row)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +317,7 @@ func (s *SQLiteStore) GetFlagV2ByKey(ctx context.Context, projectID, flagKey, en
 	return f, nil
 }
 
-func (s *SQLiteStore) CreateFlagV2(ctx context.Context, flag *store.FeatureFlagV2, cfg *store.FlagConfigV2, actorID, reason string) error {
+func (s *SQLiteStore) CreateFlag(ctx context.Context, flag *store.FeatureFlag, cfg *store.FlagConfig, actorID, reason string) error {
 	now := time.Now().UTC()
 	if flag.CreatedAt.IsZero() {
 		flag.CreatedAt = now
@@ -372,7 +355,7 @@ func (s *SQLiteStore) CreateFlagV2(ctx context.Context, flag *store.FeatureFlagV
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO feature_flags_v2
+		`INSERT INTO feature_flags
 		 (id, project_id, key, name, description, type, tags_json, owner, is_kill_switch, temporary,
 		  expires_at, archived_at, salt, hash_attribute, namespace_id, variants_json, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -443,7 +426,7 @@ func (s *SQLiteStore) CreateFlagV2(ctx context.Context, flag *store.FeatureFlagV
 	return tx.Commit()
 }
 
-func (s *SQLiteStore) UpdateFlagMetaV2(ctx context.Context, flag *store.FeatureFlagV2) error {
+func (s *SQLiteStore) UpdateFlagMeta(ctx context.Context, flag *store.FeatureFlag) error {
 	now := time.Now().UTC()
 	var expMs, archMs int64
 	if flag.ExpiresAt != nil {
@@ -456,7 +439,7 @@ func (s *SQLiteStore) UpdateFlagMetaV2(ctx context.Context, flag *store.FeatureF
 		flag.HashAttribute = "distinct_id"
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE feature_flags_v2
+		`UPDATE feature_flags
 		 SET name = ?, description = ?, tags_json = ?, owner = ?, is_kill_switch = ?, temporary = ?,
 		     expires_at = ?, archived_at = ?, salt = ?, hash_attribute = ?, namespace_id = ?, variants_json = ?, updated_at = ?
 		 WHERE project_id = ? AND id = ?`,
@@ -478,9 +461,9 @@ func (s *SQLiteStore) UpdateFlagMetaV2(ctx context.Context, flag *store.FeatureF
 	return nil
 }
 
-func (s *SQLiteStore) UpdateFlagConfigV2(ctx context.Context, projectID, flagID, envID string, cfg *store.FlagConfigV2, actorID, reason string) (*store.FlagConfigV2, error) {
+func (s *SQLiteStore) UpdateFlagConfig(ctx context.Context, projectID, flagID, envID string, cfg *store.FlagConfig, actorID, reason string) (*store.FlagConfig, error) {
 	// Ensure flag & env exist and belong to projectID.
-	f, err := s.GetFlagV2(ctx, projectID, flagID, "")
+	f, err := s.GetFlag(ctx, projectID, flagID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -522,30 +505,30 @@ func (s *SQLiteStore) UpdateFlagConfigV2(ctx context.Context, projectID, flagID,
 	if err := insertFlagRevisionTx(ctx, tx, cfg, actorID, firstNonEmpty(reason, "Updated configuration")); err != nil {
 		return nil, err
 	}
-	_, _ = tx.ExecContext(ctx, `UPDATE feature_flags_v2 SET updated_at = ? WHERE id = ?`, now.UnixMilli(), f.ID)
+	_, _ = tx.ExecContext(ctx, `UPDATE feature_flags SET updated_at = ? WHERE id = ?`, now.UnixMilli(), f.ID)
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
-func (s *SQLiteStore) CopyFlagConfigV2(ctx context.Context, projectID, flagID, fromEnvID, toEnvID, actorID, reason string) (*store.FlagConfigV2, error) {
+func (s *SQLiteStore) CopyFlagConfig(ctx context.Context, projectID, flagID, fromEnvID, toEnvID, actorID, reason string) (*store.FlagConfig, error) {
 	src, err := s.getFlagConfig(ctx, flagID, fromEnvID)
 	if err != nil {
 		return nil, err
 	}
 	cp := *src
 	cp.EnvironmentID = toEnvID
-	return s.UpdateFlagConfigV2(ctx, projectID, flagID, toEnvID, &cp, actorID, firstNonEmpty(reason, "Copied config from environment "+fromEnvID))
+	return s.UpdateFlagConfig(ctx, projectID, flagID, toEnvID, &cp, actorID, firstNonEmpty(reason, "Copied config from environment "+fromEnvID))
 }
 
-func (s *SQLiteStore) ArchiveFlagV2(ctx context.Context, projectID, flagID string, archived bool) error {
+func (s *SQLiteStore) ArchiveFlag(ctx context.Context, projectID, flagID string, archived bool) error {
 	var archMs int64
 	if archived {
 		archMs = time.Now().UTC().UnixMilli()
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE feature_flags_v2 SET archived_at = ?, updated_at = ? WHERE project_id = ? AND id = ?`,
+		`UPDATE feature_flags SET archived_at = ?, updated_at = ? WHERE project_id = ? AND id = ?`,
 		archMs, time.Now().UTC().UnixMilli(), projectID, flagID,
 	)
 	if err != nil {
@@ -557,8 +540,8 @@ func (s *SQLiteStore) ArchiveFlagV2(ctx context.Context, projectID, flagID strin
 	return nil
 }
 
-func (s *SQLiteStore) DeleteFlagV2(ctx context.Context, projectID, flagID string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM feature_flags_v2 WHERE project_id = ? AND id = ?`, projectID, flagID)
+func (s *SQLiteStore) DeleteFlag(ctx context.Context, projectID, flagID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM feature_flags WHERE project_id = ? AND id = ?`, projectID, flagID)
 	if err != nil {
 		return err
 	}
@@ -599,7 +582,7 @@ func (s *SQLiteStore) ListFlagRevisions(ctx context.Context, flagID, envID strin
 	return revs, rows.Err()
 }
 
-func (s *SQLiteStore) RollbackFlagConfigV2(ctx context.Context, projectID, flagID, envID string, targetVersion int, actorID, reason string) (*store.FlagConfigV2, error) {
+func (s *SQLiteStore) RollbackFlagConfig(ctx context.Context, projectID, flagID, envID string, targetVersion int, actorID, reason string) (*store.FlagConfig, error) {
 	var snap string
 	err := s.db.QueryRowContext(ctx,
 		`SELECT snapshot_json FROM feature_flag_revisions WHERE flag_id = ? AND environment_id = ? AND version = ?`,
@@ -611,11 +594,11 @@ func (s *SQLiteStore) RollbackFlagConfigV2(ctx context.Context, projectID, flagI
 	if err != nil {
 		return nil, err
 	}
-	var cfg store.FlagConfigV2
+	var cfg store.FlagConfig
 	if err := json.Unmarshal([]byte(snap), &cfg); err != nil {
 		return nil, err
 	}
-	return s.UpdateFlagConfigV2(ctx, projectID, flagID, envID, &cfg, actorID, firstNonEmpty(reason, fmt.Sprintf("Rollback to v%d", targetVersion)))
+	return s.UpdateFlagConfig(ctx, projectID, flagID, envID, &cfg, actorID, firstNonEmpty(reason, fmt.Sprintf("Rollback to v%d", targetVersion)))
 }
 
 func (s *SQLiteStore) BuildDefinitionsBundle(ctx context.Context, envID string) (*store.FlagDefinitionsBundle, error) {
@@ -637,7 +620,7 @@ func (s *SQLiteStore) BuildDefinitionsBundle(ctx context.Context, envID string) 
 	if err != nil {
 		return nil, err
 	}
-	flags, err := s.ListFlagsV2(ctx, e.ProjectID, envID, false)
+	flags, err := s.ListFlags(ctx, e.ProjectID, envID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -704,7 +687,7 @@ func (s *SQLiteStore) ApplyDueFlagSchedules(ctx context.Context, now time.Time) 
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT c.flag_id, c.environment_id, f.project_id, f.key, c.schedule_json
 		 FROM feature_flag_configs c
-		 JOIN feature_flags_v2 f ON f.id = c.flag_id
+		 JOIN feature_flags f ON f.id = c.flag_id
 		 WHERE c.schedule_json != '[]' AND c.schedule_json != '' AND f.archived_at = 0`,
 	)
 	if err != nil {
@@ -733,7 +716,7 @@ func (s *SQLiteStore) ApplyDueFlagSchedules(ctx context.Context, now time.Time) 
 			continue
 		}
 		changed := false
-		var cfg *store.FlagConfigV2
+		var cfg *store.FlagConfig
 		for i := range steps {
 			if steps[i].Applied || steps[i].At.After(now) {
 				continue
@@ -762,7 +745,7 @@ func (s *SQLiteStore) ApplyDueFlagSchedules(ctx context.Context, now time.Time) 
 		}
 		if changed && cfg != nil {
 			cfg.Schedule = steps
-			if _, err := s.UpdateFlagConfigV2(ctx, r.projID, r.flagID, r.envID, cfg, "scheduler", "Scheduled rollout step applied"); err == nil {
+			if _, err := s.UpdateFlagConfig(ctx, r.projID, r.flagID, r.envID, cfg, "scheduler", "Scheduled rollout step applied"); err == nil {
 				applied = append(applied, struct {
 					ProjectID     string
 					EnvironmentID string
@@ -881,7 +864,7 @@ func (s *SQLiteStore) DeleteSegment(ctx context.Context, projectID, segID string
 
 // --- Internal helpers ---
 
-func (s *SQLiteStore) getFlagConfig(ctx context.Context, flagID, envID string) (*store.FlagConfigV2, error) {
+func (s *SQLiteStore) getFlagConfig(ctx context.Context, flagID, envID string) (*store.FlagConfig, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, flag_id, environment_id, enabled, default_variant_key, off_variant_key,
 		        default_weights_json, rollout_bps, rules_json, overrides_json, prerequisites_json,
@@ -889,7 +872,7 @@ func (s *SQLiteStore) getFlagConfig(ctx context.Context, flagID, envID string) (
 		 FROM feature_flag_configs WHERE flag_id = ? AND environment_id = ?`,
 		flagID, envID,
 	)
-	var c store.FlagConfigV2
+	var c store.FlagConfig
 	var enInt int
 	var weightsRaw, rulesRaw, ovRaw, preRaw, schedRaw string
 	var updatedMs int64
@@ -905,7 +888,7 @@ func (s *SQLiteStore) getFlagConfig(ctx context.Context, flagID, envID string) (
 	return &c, nil
 }
 
-func insertFlagConfigTx(ctx context.Context, tx *sql.Tx, c *store.FlagConfigV2) error {
+func insertFlagConfigTx(ctx context.Context, tx *sql.Tx, c *store.FlagConfig) error {
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO feature_flag_configs
 		 (id, flag_id, environment_id, enabled, default_variant_key, off_variant_key,
@@ -920,7 +903,7 @@ func insertFlagConfigTx(ctx context.Context, tx *sql.Tx, c *store.FlagConfigV2) 
 	return err
 }
 
-func upsertFlagConfigTx(ctx context.Context, tx *sql.Tx, c *store.FlagConfigV2) error {
+func upsertFlagConfigTx(ctx context.Context, tx *sql.Tx, c *store.FlagConfig) error {
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO feature_flag_configs
 		 (id, flag_id, environment_id, enabled, default_variant_key, off_variant_key,
@@ -948,7 +931,7 @@ func upsertFlagConfigTx(ctx context.Context, tx *sql.Tx, c *store.FlagConfigV2) 
 	return err
 }
 
-func insertFlagRevisionTx(ctx context.Context, tx *sql.Tx, c *store.FlagConfigV2, actorID, reason string) error {
+func insertFlagRevisionTx(ctx context.Context, tx *sql.Tx, c *store.FlagConfig, actorID, reason string) error {
 	snap, err := json.Marshal(c)
 	if err != nil {
 		return err
@@ -965,8 +948,8 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanFlagV2Row(r rowScanner) (store.FeatureFlagV2, error) {
-	var f store.FeatureFlagV2
+func scanFlagRow(r rowScanner) (store.FeatureFlag, error) {
+	var f store.FeatureFlag
 	var tagsRaw, variantsRaw string
 	var ksInt, tempInt int
 	var expMs, archMs, createdMs, updatedMs int64
@@ -999,8 +982,8 @@ func scanFlagV2Row(r rowScanner) (store.FeatureFlagV2, error) {
 	return f, nil
 }
 
-func scanFlagV2Single(row *sql.Row) (*store.FeatureFlagV2, error) {
-	f, err := scanFlagV2Row(row)
+func scanFlagSingle(row *sql.Row) (*store.FeatureFlag, error) {
+	f, err := scanFlagRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound
 	}
@@ -1010,8 +993,8 @@ func scanFlagV2Single(row *sql.Row) (*store.FeatureFlagV2, error) {
 	return &f, nil
 }
 
-func scanFlagConfigRow(r rowScanner) (*store.FlagConfigV2, error) {
-	var c store.FlagConfigV2
+func scanFlagConfigRow(r rowScanner) (*store.FlagConfig, error) {
+	var c store.FlagConfig
 	var enInt int
 	var weightsRaw, rulesRaw, ovRaw, preRaw, schedRaw string
 	var updatedMs int64
@@ -1023,7 +1006,7 @@ func scanFlagConfigRow(r rowScanner) (*store.FlagConfigV2, error) {
 	return &c, nil
 }
 
-func hydrateFlagConfig(c *store.FlagConfigV2, enInt int, weightsRaw, rulesRaw, ovRaw, preRaw, schedRaw string, updatedMs int64) {
+func hydrateFlagConfig(c *store.FlagConfig, enInt int, weightsRaw, rulesRaw, ovRaw, preRaw, schedRaw string, updatedMs int64) {
 	c.Enabled = enInt != 0
 	c.UpdatedAt = time.UnixMilli(updatedMs).UTC()
 	_ = json.Unmarshal([]byte(weightsRaw), &c.DefaultWeights)
@@ -1073,14 +1056,14 @@ func defaultVariantsForType(flagType string) []store.FlagVariant {
 	}
 }
 
-func defaultFlagConfig(f *store.FeatureFlagV2, envID string) *store.FlagConfigV2 {
+func defaultFlagConfig(f *store.FeatureFlag, envID string) *store.FlagConfig {
 	offKey := "false"
 	defKey := "true"
 	if len(f.Variants) > 0 {
 		offKey = f.Variants[0].Key
 		defKey = f.Variants[len(f.Variants)-1].Key
 	}
-	return &store.FlagConfigV2{
+	return &store.FlagConfig{
 		FlagID:            f.ID,
 		EnvironmentID:     envID,
 		Enabled:           false,

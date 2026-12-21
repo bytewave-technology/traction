@@ -76,7 +76,7 @@ func (s *Server) handleUploadSourceMap(w http.ResponseWriter, r *http.Request) {
 	}
 	var projectID string
 	if key != "" {
-		akc, err := s.bundle.FlagsV2.ResolveAPIKey(r.Context(), key)
+		akc, err := s.bundle.Flags.ResolveAPIKey(r.Context(), key)
 		if err != nil || !akc.IsSecret {
 			writeError(w, http.StatusUnauthorized, "secret API key (sk_...) required to upload source maps")
 			return

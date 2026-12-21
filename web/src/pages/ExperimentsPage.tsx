@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, BarChart2, Calculator, FlaskConical, Layers, Plus, Play, Pause, Rocket, Trash2 } from 'lucide-react';
 import {
-  apiV2,
+  api,
   type Environment,
   type Experiment,
   type ExperimentResultsResponse,
-  type FeatureFlagV2,
+  type FeatureFlag,
   type Metric,
   type Namespace,
-} from '@/lib/api_v2';
+} from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,7 +19,7 @@ export function ExperimentsPage() {
   const { currentProject } = useApp();
   const [tab, setTab] = useState<'experiments' | 'metrics' | 'namespaces' | 'power'>('experiments');
   const [envs, setEnvs] = useState<Environment[]>([]);
-  const [flags, setFlags] = useState<FeatureFlagV2[]>([]);
+  const [flags, setFlags] = useState<FeatureFlag[]>([]);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [metrics, setMetrics] = useState<Metric[]>([]);
   const [namespaces, setNamespaces] = useState<Namespace[]>([]);
@@ -57,10 +57,10 @@ export function ExperimentsPage() {
   const load = useCallback(async () => {
     if (!currentProject) return;
     const [eRes, mRes, nRes, envRes] = await Promise.all([
-      apiV2.listExperiments(currentProject.id),
-      apiV2.listMetrics(currentProject.id),
-      apiV2.listNamespaces(currentProject.id),
-      apiV2.listEnvironments(currentProject.id),
+      api.listExperiments(currentProject.id),
+      api.listMetrics(currentProject.id),
+      api.listNamespaces(currentProject.id),
+      api.listEnvironments(currentProject.id),
     ]);
     setExperiments(eRes.experiments || []);
     setMetrics(mRes.metrics || []);
@@ -69,7 +69,7 @@ export function ExperimentsPage() {
     setEnvs(envList);
     if (envList.length > 0 && !envId) {
       setEnvId(envList[0].id);
-      const fRes = await apiV2.listFlagsV2(currentProject.id, envList[0].id);
+      const fRes = await api.listFlags(currentProject.id, envList[0].id);
       setFlags(fRes.flags || []);
     }
   }, [currentProject, envId]);
@@ -80,7 +80,7 @@ export function ExperimentsPage() {
 
   const openResults = async (exp: Experiment, bd = breakdown) => {
     if (!currentProject) return;
-    const res = await apiV2.experimentResults(currentProject.id, exp.id, bd);
+    const res = await api.experimentResults(currentProject.id, exp.id, bd);
     setSelectedExp(res);
   };
 
@@ -103,7 +103,7 @@ export function ExperimentsPage() {
     if (primaryMetricId) mRefs.push({ metric_id: primaryMetricId, role: 'primary' });
     if (guardrailId) mRefs.push({ metric_id: guardrailId, role: 'guardrail' });
 
-    await apiV2.createExperiment(currentProject.id, {
+    await api.createExperiment(currentProject.id, {
       name: name.trim(),
       hypothesis: hypothesis.trim(),
       flag_id: flagId,
@@ -122,7 +122,7 @@ export function ExperimentsPage() {
   const handleCreateMetric = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentProject || !mName.trim()) return;
-    await apiV2.createMetric(currentProject.id, {
+    await api.createMetric(currentProject.id, {
       name: mName.trim(),
       type: mType,
       event_name: mEvent.trim(),
@@ -139,7 +139,7 @@ export function ExperimentsPage() {
 
   const runPowerCalc = async () => {
     if (!currentProject) return;
-    const res = await apiV2.powerCalc(currentProject.id, { baseline_rate: pwBase, mde_pct: pwMde });
+    const res = await api.powerCalc(currentProject.id, { baseline_rate: pwBase, mde_pct: pwMde });
     setPwResult(res);
   };
 
@@ -204,16 +204,16 @@ export function ExperimentsPage() {
                       <BarChart2 className="h-3.5 w-3.5" /> Results
                     </Button>
                     {exp.status !== 'running' && exp.status !== 'concluded' && (
-                      <Button size="sm" onClick={async () => { await apiV2.experimentAction(currentProject.id, exp.id, 'start'); load(); }}>
+                      <Button size="sm" onClick={async () => { await api.experimentAction(currentProject.id, exp.id, 'start'); load(); }}>
                         <Play className="h-3.5 w-3.5" /> Start
                       </Button>
                     )}
                     {exp.status === 'running' && (
-                      <Button variant="outline" size="sm" onClick={async () => { await apiV2.experimentAction(currentProject.id, exp.id, 'pause'); load(); }}>
+                      <Button variant="outline" size="sm" onClick={async () => { await api.experimentAction(currentProject.id, exp.id, 'pause'); load(); }}>
                         <Pause className="h-3.5 w-3.5" /> Pause
                       </Button>
                     )}
-                    <Button variant="ghost" size="icon" onClick={async () => { await apiV2.deleteExperiment(currentProject.id, exp.id); load(); }}>
+                    <Button variant="ghost" size="icon" onClick={async () => { await api.deleteExperiment(currentProject.id, exp.id); load(); }}>
                       <Trash2 className="h-3.5 w-3.5 text-muted hover:text-negative" />
                     </Button>
                   </div>
@@ -263,7 +263,7 @@ export function ExperimentsPage() {
                   </div>
                   <span className="font-mono text-[10px] text-muted">{m.event_name || 'any'} · {m.direction}</span>
                 </div>
-                <Button variant="ghost" size="icon" onClick={async () => { await apiV2.deleteMetric(currentProject.id, m.id); load(); }}>
+                <Button variant="ghost" size="icon" onClick={async () => { await api.deleteMetric(currentProject.id, m.id); load(); }}>
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               </div>
@@ -282,7 +282,7 @@ export function ExperimentsPage() {
               size="sm"
               onClick={async () => {
                 if (!nsKey.trim()) return;
-                await apiV2.createNamespace(currentProject.id, { key: nsKey.trim(), name: nsName.trim() || nsKey.trim() });
+                await api.createNamespace(currentProject.id, { key: nsKey.trim(), name: nsName.trim() || nsKey.trim() });
                 setNsKey('');
                 setNsName('');
                 load();
@@ -461,7 +461,7 @@ export function ExperimentsPage() {
                                 size="sm"
                                 variant="secondary"
                                 onClick={async () => {
-                                  await apiV2.experimentAction(currentProject.id, selectedExp.experiment.id, 'ship', { variant_key: v.variant_key });
+                                  await api.experimentAction(currentProject.id, selectedExp.experiment.id, 'ship', { variant_key: v.variant_key });
                                   setSelectedExp(null);
                                   load();
                                 }}

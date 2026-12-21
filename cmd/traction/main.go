@@ -47,7 +47,7 @@ func main() {
 	}()
 
 	flusher := ingest.NewBatchFlusher(bundle.Events, ingest.DefaultMaxBatchSize, ingest.DefaultFlushInterval)
-	evaluator := flags.NewEvaluator(bundle.Meta)
+	evaluator := flags.NewEvaluator(bundle.Flags)
 	meter := metering.NewMeter(bundle.Meta, cfg.SelfHosted)
 	billingSvc := billing.NewService(cfg, bundle.Meta)
 

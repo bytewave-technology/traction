@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, BarChart, Bar } from 'recharts';
-import { Activity, Database, Download, GitMerge, LayoutDashboard, Play, Plus } from 'lucide-react';
-import { apiV2, type SQLResult } from '@/lib/api_v2';
+import { useEffect, useState } from 'react';
+import { XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, BarChart, Bar } from 'recharts';
+import { Activity, Database, Download, GitMerge, LayoutDashboard, Play } from 'lucide-react';
+import { api, type SQLResult } from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Badge, Card } from '@/components/ui/badge';
+import { TrendBuilder } from '@/components/insights/TrendBuilder';
+import { DashboardsView } from '@/components/insights/DashboardsView';
+import { SaveInsight } from '@/components/insights/SaveInsight';
+import { SQLTableView } from '@/components/insights/InsightView';
 
 const SQL_TEMPLATES = [
   { label: 'Top events (7d)', q: `SELECT event_name, COUNT(*) AS total, COUNT(DISTINCT distinct_id) AS users\nFROM events\nGROUP BY event_name\nORDER BY total DESC\nLIMIT 20` },
@@ -13,17 +16,9 @@ const SQL_TEMPLATES = [
   { label: 'Top errors', q: `SELECT type, title, occurrences, status\nFROM error_issues\nORDER BY occurrences DESC\nLIMIT 20` },
 ];
 
-const COLORS = ['#5E6AD2', '#10B981', '#F59E0B', '#EF4444', '#06B6D4'];
-
 export function InsightsPage() {
   const { currentProject, range } = useApp();
   const [tab, setTab] = useState<'trends' | 'paths' | 'stickiness' | 'sql' | 'dashboards'>('trends');
-
-  // Trends
-  const [trendEvents, setTrendEvents] = useState('$pageview');
-  const [trendAgg, setTrendAgg] = useState<'total' | 'unique_users'>('unique_users');
-  const [trendData, setTrendData] = useState<Record<string, unknown>[]>([]);
-  const [trendNames, setTrendNames] = useState<string[]>([]);
 
   // Paths & Stickiness
   const [paths, setPaths] = useState<{ step: number; source: string; target: string; count: number }[]>([]);
@@ -34,36 +29,17 @@ export function InsightsPage() {
   const [sqlRes, setSqlRes] = useState<SQLResult | null>(null);
   const [sqlErr, setSqlErr] = useState('');
 
-  // Dashboards
-  const [dashboards, setDashboards] = useState<{ id: string; name: string; description: string }[]>([]);
-  const [dashName, setDashName] = useState('');
-
-  const loadTrends = useCallback(async () => {
-    if (!currentProject) return;
-    const series = trendEvents.split(',').map((s) => s.trim()).filter(Boolean);
-    const res = await apiV2.trends(currentProject.id, { range, interval: range === '24h' ? 'hour' : 'day', aggregation: trendAgg, series });
-    const rows = (res.buckets || []).map((b) => {
-      const obj: Record<string, unknown> = { bucket: b };
-      for (const s of res.series || []) obj[s.name] = s.points[b] ?? 0;
-      return obj;
-    });
-    setTrendNames((res.series || []).map((s) => s.name));
-    setTrendData(rows);
-  }, [currentProject, range, trendEvents, trendAgg]);
-
   useEffect(() => {
     if (!currentProject) return;
-    if (tab === 'trends') loadTrends();
-    if (tab === 'paths') apiV2.paths(currentProject.id, 'pages', range).then((r) => setPaths(r.links || []));
-    if (tab === 'stickiness') apiV2.stickiness(currentProject.id, '', range).then((r) => setSticky(r.buckets || []));
-    if (tab === 'dashboards') apiV2.listDashboards(currentProject.id).then((r) => setDashboards(r.dashboards || []));
-  }, [currentProject, range, tab, loadTrends]);
+    if (tab === 'paths') api.paths(currentProject.id, 'pages', range).then((r) => setPaths(r.links || []));
+    if (tab === 'stickiness') api.stickiness(currentProject.id, '', range).then((r) => setSticky(r.buckets || []));
+  }, [currentProject, range, tab]);
 
   const runSQL = async () => {
     if (!currentProject) return;
     setSqlErr('');
     try {
-      setSqlRes(await apiV2.runSQL(currentProject.id, sqlText));
+      setSqlRes(await api.runSQL(currentProject.id, sqlText));
     } catch (e) {
       setSqlErr(e instanceof Error ? e.message : 'Query failed');
       setSqlRes(null);
@@ -111,31 +87,7 @@ export function InsightsPage() {
         ))}
       </div>
 
-      {tab === 'trends' && (
-        <Card className="p-4 space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <Input value={trendEvents} onChange={(e) => setTrendEvents(e.target.value)} placeholder="$pageview, signup_completed" className="max-w-xs font-mono" />
-            <select value={trendAgg} onChange={(e) => setTrendAgg(e.target.value as typeof trendAgg)} className="h-8 rounded border border-border bg-surface px-2 text-xs">
-              <option value="unique_users">Unique users</option>
-              <option value="total">Total count</option>
-            </select>
-            <Button size="sm" onClick={loadTrends}>Run</Button>
-          </div>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={trendData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-                <XAxis dataKey="bucket" tick={{ fontSize: 10 }} />
-                <YAxis tick={{ fontSize: 10 }} />
-                <Tooltip />
-                {trendNames.map((n, i) => (
-                  <Line key={n} type="monotone" dataKey={n} stroke={COLORS[i % COLORS.length]} strokeWidth={2} dot={false} />
-                ))}
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </Card>
-      )}
+      {tab === 'trends' && <TrendBuilder projectId={currentProject.id} range={range} />}
 
       {tab === 'paths' && (
         <Card className="p-4 space-y-2">
@@ -168,34 +120,14 @@ export function InsightsPage() {
                 <XAxis dataKey="days" tick={{ fontSize: 10 }} />
                 <YAxis tick={{ fontSize: 10 }} />
                 <Tooltip />
-                <Bar dataKey="users" fill="#5E6AD2" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="users" fill="var(--series-1)" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </Card>
       )}
 
-      {tab === 'dashboards' && (
-        <div className="space-y-3">
-          <div className="flex gap-2 max-w-md">
-            <Input value={dashName} onChange={(e) => setDashName(e.target.value)} placeholder="Executive Overview" />
-            <Button size="sm" onClick={async () => {
-              if (!dashName.trim()) return;
-              await apiV2.createDashboard(currentProject.id, dashName.trim());
-              setDashName('');
-              apiV2.listDashboards(currentProject.id).then((r) => setDashboards(r.dashboards || []));
-            }}><Plus className="h-3.5 w-3.5" /> Create</Button>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {dashboards.map((d) => (
-              <Card key={d.id} className="p-4">
-                <div className="text-sm font-medium text-foreground">{d.name}</div>
-                <p className="text-xs text-muted mt-1">{d.description || 'Custom saved dashboard'}</p>
-              </Card>
-            ))}
-          </div>
-        </div>
-      )}
+      {tab === 'dashboards' && <DashboardsView projectId={currentProject.id} />}
 
       {tab === 'sql' && (
         <div className="space-y-3">
@@ -215,7 +147,7 @@ export function InsightsPage() {
             />
             <div className="flex items-center justify-between">
               <span className="font-mono text-[10px] text-subtle">
-                Read-only SQLite · Scoped tables: events, persons, groups, replays, error_issues, error_events
+                Read-only SQLite · Tables: events, persons, person_distinct_ids, groups, group_type_mapping, replays, error_issues, error_events
               </span>
               <div className="flex gap-2">
                 {sqlRes && (
@@ -223,6 +155,7 @@ export function InsightsPage() {
                     <Download className="h-3.5 w-3.5" /> CSV
                   </Button>
                 )}
+                <SaveInsight projectId={currentProject.id} kind="sql" config={{ query: sqlText }} defaultName="SQL query" />
                 <Button size="sm" onClick={runSQL}>
                   <Play className="h-3.5 w-3.5" /> Run Query
                 </Button>
@@ -236,18 +169,7 @@ export function InsightsPage() {
               <div className="mb-2 text-[10px] font-mono text-subtle">
                 {sqlRes.row_count} rows · {sqlRes.duration_ms}ms {sqlRes.truncated ? '(truncated)' : ''}
               </div>
-              <table className="w-full text-left font-mono text-[11px]">
-                <thead className="border-b border-border text-subtle">
-                  <tr>{sqlRes.columns.map((c) => <th key={c} className="px-2 py-1">{c}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {sqlRes.rows.map((row, ri) => (
-                    <tr key={ri} className="border-b border-border/50">
-                      {row.map((cell, ci) => <td key={ci} className="px-2 py-1 text-foreground">{String(cell ?? 'null')}</td>)}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <SQLTableView result={sqlRes} />
             </Card>
           )}
         </div>

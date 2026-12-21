@@ -41,7 +41,7 @@ func newTestHarness(t *testing.T, selfHosted bool) *testHarness {
 		AppURL:     "http://localhost:8080",
 	}
 	flusher := ingest.NewBatchFlusher(bundle.Events, 10, 50*time.Millisecond)
-	evaluator := flags.NewEvaluator(bundle.Meta)
+	evaluator := flags.NewEvaluator(bundle.Flags)
 	meter := metering.NewMeter(bundle.Meta, selfHosted)
 	billingSvc := billing.NewService(cfg, bundle.Meta)
 	srv := server.New(cfg, bundle, flusher, evaluator, meter, billingSvc, nil)
@@ -153,10 +153,23 @@ func TestMultitenantIsolationAndRBAC(t *testing.T) {
 		"role":  "member",
 	}, cookiesA)
 
+	envsRes := doJSON(t, th.handler, http.MethodGet, "/api/projects/"+projA.ID+"/environments", nil, cookiesB)
+	var envs struct {
+		Environments []store.Environment `json:"environments"`
+	}
+	_ = json.Unmarshal(envsRes.Body.Bytes(), &envs)
+	if len(envs.Environments) == 0 {
+		t.Fatalf("expected default environments, got %s", envsRes.Body.String())
+	}
 	memberCreateFlag := doJSON(t, th.handler, http.MethodPost, "/api/projects/"+projA.ID+"/flags", map[string]any{
-		"key":                "beta-search",
-		"enabled":            true,
-		"rollout_percentage": 100,
+		"key": "beta-search",
+		"config": map[string]any{
+			"environment_id":      envs.Environments[0].ID,
+			"enabled":             true,
+			"default_variant_key": "true",
+			"off_variant_key":     "false",
+			"rollout_bps":         10000,
+		},
 	}, cookiesB)
 	if memberCreateFlag.Code != http.StatusCreated {
 		t.Fatalf("expected member to create flag (201), got %d: %s", memberCreateFlag.Code, memberCreateFlag.Body.String())

@@ -117,7 +117,8 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		handleStoreErr(w, err)
 		return
 	}
-	s.evaluator.InvalidateProject(proj.ID)
+	// The key cache holds the project too (allowed domains, replay).
+	s.ingestH.ClearKeyCache()
 	writeJSON(w, http.StatusOK, map[string]any{"project": proj})
 }
 
@@ -135,7 +136,8 @@ func (s *Server) handleRotateProjectKeys(w http.ResponseWriter, r *http.Request)
 		handleStoreErr(w, err)
 		return
 	}
-	s.evaluator.InvalidateProject(proj.ID)
+	// The key cache holds the project too (allowed domains, replay).
+	s.ingestH.ClearKeyCache()
 	proj.PublicWriteKey = newPub
 	proj.SecretAPIKey = newSec
 	writeJSON(w, http.StatusOK, map[string]any{"project": proj})
@@ -152,7 +154,8 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		handleStoreErr(w, err)
 		return
 	}
-	s.evaluator.InvalidateProject(proj.ID)
+	// The key cache holds the project too (allowed domains, replay).
+	s.ingestH.ClearKeyCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

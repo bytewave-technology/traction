@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -614,20 +615,27 @@ func (s *SQLiteStore) GetProjectSettings(ctx context.Context, projectID string) 
 		CaptureNetwork:   true,
 		RetentionDays:    180,
 	}
+	ps.TestAccountFilters = []store.PropertyFilter{}
+	ps.PathCleaningRules = []store.PathCleaningRule{}
 	var autoInt, errOnlyInt, consoleInt, netInt int
+	var testFilters, pathRules string
 	err := s.db.QueryRowContext(ctx,
 		`SELECT persistence_mode, ignored_ips, autocapture, replay_sample_rate, replay_errors_only,
-		        mask_text_selectors, block_selectors, capture_console, capture_network, retention_days
+		        mask_text_selectors, block_selectors, capture_console, capture_network, retention_days,
+		        test_account_filters_json, path_cleaning_json
 		 FROM project_settings WHERE project_id = ?`,
 		projectID,
 	).Scan(&ps.PersistenceMode, &ps.IgnoredIPs, &autoInt, &ps.ReplaySampleRate, &errOnlyInt,
-		&ps.MaskTextSelectors, &ps.BlockSelectors, &consoleInt, &netInt, &ps.RetentionDays)
+		&ps.MaskTextSelectors, &ps.BlockSelectors, &consoleInt, &netInt, &ps.RetentionDays,
+		&testFilters, &pathRules)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ps, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	_ = json.Unmarshal([]byte(testFilters), &ps.TestAccountFilters)
+	_ = json.Unmarshal([]byte(pathRules), &ps.PathCleaningRules)
 	ps.Autocapture = autoInt != 0
 	ps.ReplayErrorsOnly = errOnlyInt != 0
 	ps.CaptureConsole = consoleInt != 0
@@ -645,11 +653,25 @@ func (s *SQLiteStore) UpsertProjectSettings(ctx context.Context, ps *store.Proje
 	if ps.ReplaySampleRate > 1 {
 		ps.ReplaySampleRate = 1
 	}
+	if ps.TestAccountFilters == nil {
+		ps.TestAccountFilters = []store.PropertyFilter{}
+	}
+	if ps.PathCleaningRules == nil {
+		ps.PathCleaningRules = []store.PathCleaningRule{}
+	}
+	for _, rule := range ps.PathCleaningRules {
+		if _, err := regexp.Compile(rule.Regex); err != nil {
+			return fmt.Errorf("%w: path cleaning regex %q: %v", store.ErrInvalid, rule.Regex, err)
+		}
+	}
+	testFilters, _ := json.Marshal(ps.TestAccountFilters)
+	pathRules, _ := json.Marshal(ps.PathCleaningRules)
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO project_settings
 		 (project_id, persistence_mode, ignored_ips, autocapture, replay_sample_rate, replay_errors_only,
-		  mask_text_selectors, block_selectors, capture_console, capture_network, retention_days)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		  mask_text_selectors, block_selectors, capture_console, capture_network, retention_days,
+		  test_account_filters_json, path_cleaning_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(project_id) DO UPDATE SET
 		   persistence_mode = excluded.persistence_mode,
 		   ignored_ips = excluded.ignored_ips,
@@ -660,10 +682,13 @@ func (s *SQLiteStore) UpsertProjectSettings(ctx context.Context, ps *store.Proje
 		   block_selectors = excluded.block_selectors,
 		   capture_console = excluded.capture_console,
 		   capture_network = excluded.capture_network,
-		   retention_days = excluded.retention_days`,
+		   retention_days = excluded.retention_days,
+		   test_account_filters_json = excluded.test_account_filters_json,
+		   path_cleaning_json = excluded.path_cleaning_json`,
 		ps.ProjectID, ps.PersistenceMode, ps.IgnoredIPs, boolToInt(ps.Autocapture),
 		ps.ReplaySampleRate, boolToInt(ps.ReplayErrorsOnly),
 		ps.MaskTextSelectors, ps.BlockSelectors, boolToInt(ps.CaptureConsole), boolToInt(ps.CaptureNetwork), ps.RetentionDays,
+		string(testFilters), string(pathRules),
 	)
 	return err
 }
@@ -756,4 +781,64 @@ func toFloat(v any) (float64, error) {
 	default:
 		return 0, fmt.Errorf("not a number")
 	}
+}
+
+func (s *SQLiteStore) GroupTypeIndex(ctx context.Context, projectID, groupType string) (int, error) {
+	groupType = strings.ToLower(strings.TrimSpace(groupType))
+	if groupType == "" {
+		return 0, fmt.Errorf("%w: empty group type", store.ErrInvalid)
+	}
+	var idx int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT group_index FROM group_type_mapping WHERE project_id = ? AND group_type = ?`,
+		projectID, groupType,
+	).Scan(&idx)
+	if err == nil {
+		return idx, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	// The next free column; a concurrent insert of the same type wins and
+	// is read back.
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO group_type_mapping (project_id, group_type, group_index, created_at)
+		 SELECT ?, ?, COALESCE(MAX(group_index) + 1, 0), ? FROM group_type_mapping WHERE project_id = ?
+		 HAVING COALESCE(MAX(group_index) + 1, 0) < ?
+		 ON CONFLICT DO NOTHING`,
+		projectID, groupType, time.Now().UTC().UnixMilli(), projectID, store.MaxGroupTypes,
+	)
+	if err != nil {
+		return 0, err
+	}
+	err = s.db.QueryRowContext(ctx,
+		`SELECT group_index FROM group_type_mapping WHERE project_id = ? AND group_type = ?`,
+		projectID, groupType,
+	).Scan(&idx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("%w: a project has at most %d group types", store.ErrConflict, store.MaxGroupTypes)
+	}
+	return idx, err
+}
+
+func (s *SQLiteStore) ListGroupTypes(ctx context.Context, projectID string) ([]store.GroupType, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT group_type, group_index, created_at FROM group_type_mapping WHERE project_id = ? ORDER BY group_index`,
+		projectID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.GroupType{}
+	for rows.Next() {
+		var g store.GroupType
+		var created int64
+		if err := rows.Scan(&g.GroupType, &g.GroupIndex, &created); err != nil {
+			return nil, err
+		}
+		g.CreatedAt = time.UnixMilli(created).UTC()
+		out = append(out, g)
+	}
+	return out, rows.Err()
 }

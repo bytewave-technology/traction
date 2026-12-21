@@ -1,4 +1,4 @@
-/*! Traction Analytics SDK v2.0.0 — Analytics, Identity/Groups, Feature Flags Pro, Experiments, Self-Hosted Replay, Error Tracking & Surveys */
+/*! Traction Analytics SDK — Analytics, Identity/Groups, Feature Flags Pro, Experiments, Self-Hosted Replay, Error Tracking & Surveys */
 (function (win, doc) {
   "use strict";
   if (win.traction && win.traction.__loaded) return;
@@ -154,6 +154,19 @@
     }
   }
 
+  // Every event carries the groups set with group(), so trends and funnels
+  // can count workspaces as well as people.
+  function withGroups(properties) {
+    var keys = Object.keys(state.groups);
+    if (!keys.length || properties.$groups) return properties;
+    var groups = {};
+    for (var i = 0; i < keys.length; i++) groups[keys[i]] = state.groups[keys[i]].group_key;
+    var out = {};
+    for (var k in properties) if (Object.prototype.hasOwnProperty.call(properties, k)) out[k] = properties[k];
+    out.$groups = groups;
+    return out;
+  }
+
   function capture(eventName, properties) {
     if (!eventName || !state.apiKey) return;
     var href = win.location.href;
@@ -168,7 +181,7 @@
       utm_source: utms.utm_source,
       utm_medium: utms.utm_medium,
       utm_campaign: utms.utm_campaign,
-      properties: properties && typeof properties === "object" ? properties : {},
+      properties: withGroups(properties && typeof properties === "object" ? properties : {}),
       timestamp: new Date().toISOString()
     });
     scheduleFlush();

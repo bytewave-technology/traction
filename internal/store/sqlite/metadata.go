@@ -3,9 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -336,14 +334,6 @@ func (s *SQLiteStore) GetProject(ctx context.Context, projectID string) (*store.
 	return &p, nil
 }
 
-func (s *SQLiteStore) GetProjectByPublicKey(ctx context.Context, publicKey string) (*store.Project, error) {
-	return s.getProjectWhere(ctx, `public_write_key = ?`, publicKey)
-}
-
-func (s *SQLiteStore) GetProjectByAPIKey(ctx context.Context, apiKey string) (*store.Project, error) {
-	return s.getProjectWhere(ctx, `public_write_key = ? OR secret_api_key = ?`, apiKey, apiKey)
-}
-
 func (s *SQLiteStore) getProjectWhere(ctx context.Context, where string, args ...any) (*store.Project, error) {
 	var p store.Project
 	var replayInt int
@@ -437,139 +427,6 @@ func (s *SQLiteStore) DeleteProject(ctx context.Context, projectID string) error
 }
 
 // --- Feature Flags ---
-
-func (s *SQLiteStore) CreateFeatureFlag(ctx context.Context, f *store.FeatureFlag) error {
-	rulesJSON := f.RulesJSON
-	if rulesJSON == "" {
-		b, err := json.Marshal(f.Rules)
-		if err != nil {
-			return fmt.Errorf("marshal rules: %w", err)
-		}
-		if string(b) == "null" {
-			rulesJSON = "[]"
-		} else {
-			rulesJSON = string(b)
-		}
-	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO feature_flags (id, project_id, key, description, enabled, rollout_percentage, rules_json, updated_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.ID, f.ProjectID, f.Key, f.Description, boolToInt(f.Enabled), f.RolloutPercentage, rulesJSON,
-		f.UpdatedAt.UTC().UnixMilli(), f.CreatedAt.UTC().UnixMilli(),
-	)
-	if isUniqueConstraintErr(err) {
-		return store.ErrConflict
-	}
-	return err
-}
-
-func (s *SQLiteStore) GetFeatureFlag(ctx context.Context, projectID, flagID string) (*store.FeatureFlag, error) {
-	var f store.FeatureFlag
-	var enabledInt int
-	var updatedMs, createdMs int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, project_id, key, description, enabled, rollout_percentage, rules_json, updated_at, created_at
-		 FROM feature_flags WHERE project_id = ? AND id = ?`,
-		projectID, flagID,
-	).Scan(&f.ID, &f.ProjectID, &f.Key, &f.Description, &enabledInt, &f.RolloutPercentage, &f.RulesJSON, &updatedMs, &createdMs)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, store.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	f.Enabled = enabledInt != 0
-	f.UpdatedAt = time.UnixMilli(updatedMs).UTC()
-	f.CreatedAt = time.UnixMilli(createdMs).UTC()
-	f.Rules = parseFlagRules(f.RulesJSON)
-	return &f, nil
-}
-
-func (s *SQLiteStore) ListFeatureFlags(ctx context.Context, projectID string) ([]store.FeatureFlag, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, project_id, key, description, enabled, rollout_percentage, rules_json, updated_at, created_at
-		 FROM feature_flags WHERE project_id = ? ORDER BY created_at DESC`,
-		projectID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	flags := make([]store.FeatureFlag, 0)
-	for rows.Next() {
-		var f store.FeatureFlag
-		var enabledInt int
-		var updatedMs, createdMs int64
-		if err := rows.Scan(&f.ID, &f.ProjectID, &f.Key, &f.Description, &enabledInt, &f.RolloutPercentage, &f.RulesJSON, &updatedMs, &createdMs); err != nil {
-			return nil, err
-		}
-		f.Enabled = enabledInt != 0
-		f.UpdatedAt = time.UnixMilli(updatedMs).UTC()
-		f.CreatedAt = time.UnixMilli(createdMs).UTC()
-		f.Rules = parseFlagRules(f.RulesJSON)
-		flags = append(flags, f)
-	}
-	return flags, rows.Err()
-}
-
-func (s *SQLiteStore) UpdateFeatureFlag(ctx context.Context, f *store.FeatureFlag) error {
-	rulesJSON := f.RulesJSON
-	if rulesJSON == "" {
-		b, err := json.Marshal(f.Rules)
-		if err != nil {
-			return err
-		}
-		if string(b) == "null" {
-			rulesJSON = "[]"
-		} else {
-			rulesJSON = string(b)
-		}
-	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE feature_flags
-		 SET key = ?, description = ?, enabled = ?, rollout_percentage = ?, rules_json = ?, updated_at = ?
-		 WHERE id = ? AND project_id = ?`,
-		f.Key, f.Description, boolToInt(f.Enabled), f.RolloutPercentage, rulesJSON, f.UpdatedAt.UTC().UnixMilli(), f.ID, f.ProjectID,
-	)
-	if isUniqueConstraintErr(err) {
-		return store.ErrConflict
-	}
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return store.ErrNotFound
-	}
-	return nil
-}
-
-func (s *SQLiteStore) DeleteFeatureFlag(ctx context.Context, projectID, flagID string) error {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM feature_flags WHERE id = ? AND project_id = ?`,
-		flagID, projectID,
-	)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return store.ErrNotFound
-	}
-	return nil
-}
-
-func parseFlagRules(raw string) []store.FlagRule {
-	if raw == "" || raw == "[]" {
-		return []store.FlagRule{}
-	}
-	var rules []store.FlagRule
-	if err := json.Unmarshal([]byte(raw), &rules); err != nil || rules == nil {
-		return []store.FlagRule{}
-	}
-	return rules
-}
 
 // --- Usage Metering ---
 

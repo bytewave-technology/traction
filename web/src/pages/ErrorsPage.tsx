@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Bug, CheckCircle2, EyeOff, RotateCcw } from 'lucide-react';
-import { apiV2, type ErrorEvent, type ErrorIssue } from '@/lib/api_v2';
+import { api, type ErrorEvent, type ErrorIssue } from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
 import { Badge, Card } from '@/components/ui/badge';
@@ -14,7 +14,7 @@ export function ErrorsPage() {
 
   const load = useCallback(async () => {
     if (!currentProject) return;
-    const res = await apiV2.listErrors(currentProject.id, status);
+    const res = await api.listErrors(currentProject.id, status);
     setIssues(res.issues || []);
   }, [currentProject, status]);
 
@@ -24,7 +24,7 @@ export function ErrorsPage() {
 
   const setIssueStatus = async (issueId: string, next: 'open' | 'resolved' | 'ignored') => {
     if (!currentProject) return;
-    await apiV2.updateErrorStatus(currentProject.id, issueId, next);
+    await api.updateErrorStatus(currentProject.id, issueId, next);
     setSelected(null);
     load();
   };
@@ -65,7 +65,7 @@ export function ErrorsPage() {
             <button
               key={iss.id}
               type="button"
-              onClick={async () => setSelected(await apiV2.getError(currentProject.id, iss.id))}
+              onClick={async () => setSelected(await api.getError(currentProject.id, iss.id))}
               className="flex w-full items-center justify-between px-4 py-3 text-left text-xs hover:bg-surface-elevated"
             >
               <div className="min-w-0 pr-4">

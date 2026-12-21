@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, CircleDashed, Sparkles } from 'lucide-react';
 import { api } from '@/lib/api';
-import { apiV2 } from '@/lib/api_v2';
 import { useApp } from '@/context/AppContext';
 
 interface Step {
@@ -32,12 +31,12 @@ export function GettingStarted() {
     try {
       const [web, envs, exps] = await Promise.all([
         api.webAnalytics(currentProject.id, '30d').catch(() => null),
-        apiV2.listEnvironments(currentProject.id).catch(() => ({ environments: [] })),
-        apiV2.listExperiments(currentProject.id).catch(() => ({ experiments: [] })),
+        api.listEnvironments(currentProject.id).catch(() => ({ environments: [] })),
+        api.listExperiments(currentProject.id).catch(() => ({ experiments: [] })),
       ]);
       const envId = envs.environments?.[0]?.id;
       const flags = envId
-        ? await apiV2.listFlagsV2(currentProject.id, envId).catch(() => ({ flags: [] }))
+        ? await api.listFlags(currentProject.id, envId).catch(() => ({ flags: [] }))
         : { flags: [] };
 
       const list: Step[] = [

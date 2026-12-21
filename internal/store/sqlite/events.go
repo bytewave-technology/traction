@@ -25,8 +25,9 @@ func (s *SQLiteStore) InsertEventsBatch(ctx context.Context, events []store.Even
 		`INSERT INTO events (
 			id, project_id, event_name, distinct_id, session_id,
 			url, pathname, referrer, utm_source, utm_medium, utm_campaign,
-			device_type, browser, os, country, properties_json, timestamp
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			device_type, browser, os, country, properties_json, timestamp,
+			group_0, group_1, group_2, group_3, group_4
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	)
 	if err != nil {
 		return err
@@ -42,6 +43,7 @@ func (s *SQLiteStore) InsertEventsBatch(ctx context.Context, events []store.Even
 			e.ID, e.ProjectID, e.EventName, e.DistinctID, e.SessionID,
 			e.URL, e.Pathname, e.Referrer, e.UTMSource, e.UTMMedium, e.UTMCampaign,
 			e.DeviceType, e.Browser, e.OS, e.Country, props, e.Timestamp.UTC().UnixMilli(),
+			e.Groups[0], e.Groups[1], e.Groups[2], e.Groups[3], e.Groups[4],
 		); err != nil {
 			return err
 		}
@@ -369,209 +371,6 @@ func (s *SQLiteStore) ListEventNames(ctx context.Context, projectID string, star
 		names = append(names, name)
 	}
 	return names, rows.Err()
-}
-
-// QueryFunnel computes strict sequential per-user conversion across 2..5 steps.
-func (s *SQLiteStore) QueryFunnel(ctx context.Context, projectID string, steps []string, start, end time.Time) (*store.FunnelReport, error) {
-	if len(steps) == 0 {
-		return &store.FunnelReport{Steps: []store.FunnelStepResult{}}, nil
-	}
-
-	placeholders := make([]string, len(steps))
-	args := []any{projectID, start.UTC().UnixMilli(), end.UTC().UnixMilli()}
-	for i, st := range steps {
-		placeholders[i] = "?"
-		args = append(args, st)
-	}
-
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT distinct_id, event_name, timestamp
-		 FROM events
-		 WHERE project_id = ? AND timestamp >= ? AND timestamp <= ?
-		   AND event_name IN (`+strings.Join(placeholders, ",")+`)
-		 ORDER BY distinct_id ASC, timestamp ASC`,
-		args...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	type evStamp struct {
-		name string
-		ts   int64
-	}
-	userEvents := map[string][]evStamp{}
-	for rows.Next() {
-		var uid, name string
-		var ts int64
-		if err := rows.Scan(&uid, &name, &ts); err != nil {
-			return nil, err
-		}
-		userEvents[uid] = append(userEvents[uid], evStamp{name: name, ts: ts})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	stepCounts := make([]int64, len(steps))
-	stepDurations := make([][]float64, len(steps))
-
-	for _, evs := range userEvents {
-		currentStep := 0
-		var prevTs int64
-		for _, ev := range evs {
-			if currentStep >= len(steps) {
-				break
-			}
-			if ev.name == steps[currentStep] {
-				stepCounts[currentStep]++
-				if currentStep > 0 {
-					stepDurations[currentStep] = append(stepDurations[currentStep], float64(ev.ts-prevTs)/1000.0)
-				}
-				prevTs = ev.ts
-				currentStep++
-			}
-		}
-	}
-
-	results := make([]store.FunnelStepResult, len(steps))
-	baseCount := stepCounts[0]
-	for i, st := range steps {
-		var conv, stepConv, dropOff float64
-		if baseCount > 0 {
-			conv = round1((float64(stepCounts[i]) / float64(baseCount)) * 100.0)
-		}
-		if i == 0 {
-			if stepCounts[0] > 0 {
-				stepConv = 100.0
-			}
-			dropOff = 0.0
-		} else if stepCounts[i-1] > 0 {
-			stepConv = round1((float64(stepCounts[i]) / float64(stepCounts[i-1])) * 100.0)
-			dropOff = round1(100.0 - stepConv)
-		}
-		results[i] = store.FunnelStepResult{
-			StepIndex:         i,
-			EventName:         st,
-			UsersCount:        stepCounts[i],
-			ConversionRate:    conv,
-			StepConversion:    stepConv,
-			DropOffRate:       dropOff,
-			MedianTimeSeconds: round1(median(stepDurations[i])),
-		}
-	}
-
-	overall := 0.0
-	if baseCount > 0 {
-		overall = round1((float64(stepCounts[len(steps)-1]) / float64(baseCount)) * 100.0)
-	}
-
-	return &store.FunnelReport{
-		Steps:             results,
-		OverallConversion: overall,
-	}, nil
-}
-
-// QueryRetention computes weekly cohort retention (Week 0 .. Week N).
-func (s *SQLiteStore) QueryRetention(ctx context.Context, projectID string, start, end time.Time, weeks int) (*store.RetentionReport, error) {
-	if weeks <= 0 || weeks > 12 {
-		weeks = 8
-	}
-
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT distinct_id, timestamp
-		 FROM events
-		 WHERE project_id = ? AND timestamp >= ? AND timestamp <= ?
-		 ORDER BY timestamp ASC`,
-		projectID, start.UTC().UnixMilli(), end.UTC().UnixMilli(),
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	// Track each user's first week and all active weeks
-	firstWeek := map[string]time.Time{}
-	userWeeks := map[string]map[time.Time]bool{}
-
-	for rows.Next() {
-		var uid string
-		var tsMs int64
-		if err := rows.Scan(&uid, &tsMs); err != nil {
-			return nil, err
-		}
-		wk := startOfISOWeek(time.UnixMilli(tsMs).UTC())
-		if _, exists := firstWeek[uid]; !exists {
-			firstWeek[uid] = wk
-		}
-		if userWeeks[uid] == nil {
-			userWeeks[uid] = map[time.Time]bool{}
-		}
-		userWeeks[uid][wk] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	// Group users by cohort week
-	cohortUsers := map[time.Time][]string{}
-	for uid, wk := range firstWeek {
-		cohortUsers[wk] = append(cohortUsers[wk], uid)
-	}
-
-	sortedWeeks := make([]time.Time, 0, len(cohortUsers))
-	for wk := range cohortUsers {
-		sortedWeeks = append(sortedWeeks, wk)
-	}
-	sort.Slice(sortedWeeks, func(i, j int) bool {
-		return sortedWeeks[i].Before(sortedWeeks[j])
-	})
-
-	// Keep up to `weeks` most recent cohorts
-	if len(sortedWeeks) > weeks {
-		sortedWeeks = sortedWeeks[len(sortedWeeks)-weeks:]
-	}
-
-	nowWeek := startOfISOWeek(end.UTC())
-	cohorts := make([]store.RetentionCohort, 0, len(sortedWeeks))
-	for _, cw := range sortedWeeks {
-		users := cohortUsers[cw]
-		size := int64(len(users))
-		counts := make([]int64, 0, weeks+1)
-		pcts := make([]float64, 0, weeks+1)
-
-		for offset := 0; offset <= weeks; offset++ {
-			targetWeek := cw.AddDate(0, 0, offset*7)
-			if targetWeek.After(nowWeek) {
-				break
-			}
-			var retained int64
-			for _, uid := range users {
-				if userWeeks[uid][targetWeek] {
-					retained++
-				}
-			}
-			counts = append(counts, retained)
-			pct := 0.0
-			if size > 0 {
-				pct = round1((float64(retained) / float64(size)) * 100.0)
-			}
-			pcts = append(pcts, pct)
-		}
-
-		cohorts = append(cohorts, store.RetentionCohort{
-			CohortWeek: cw.Format("2006-01-02"),
-			CohortSize: size,
-			Counts:     counts,
-			Retention:  pcts,
-		})
-	}
-
-	return &store.RetentionReport{
-		Weeks:   weeks,
-		Cohorts: cohorts,
-	}, nil
 }
 
 func startOfISOWeek(t time.Time) time.Time {

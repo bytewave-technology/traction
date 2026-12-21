@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Building2, Plus, Trash2, Users } from 'lucide-react';
-import { apiV2, type Cohort, type EvalTraceResult, type GroupRecord, type Person } from '@/lib/api_v2';
+import { api, type Cohort, type EvalTraceResult, type GroupRecord, type Person } from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -31,9 +31,9 @@ export function PersonsPage() {
   const load = useCallback(async () => {
     if (!currentProject) return;
     const [pRes, gRes, cRes] = await Promise.all([
-      apiV2.listPersons(currentProject.id, search),
-      apiV2.listGroups(currentProject.id),
-      apiV2.listCohorts(currentProject.id),
+      api.listPersons(currentProject.id, search),
+      api.listGroups(currentProject.id),
+      api.listCohorts(currentProject.id),
     ]);
     setPersons(pRes.persons || []);
     setGroups(gRes.groups || []);
@@ -83,7 +83,7 @@ export function PersonsPage() {
                 <button
                   key={p.id}
                   type="button"
-                  onClick={async () => setSelected(await apiV2.getPerson(currentProject.id, p.id))}
+                  onClick={async () => setSelected(await api.getPerson(currentProject.id, p.id))}
                   className="flex w-full items-center justify-between px-4 py-3 text-left text-xs hover:bg-surface-elevated"
                 >
                   <div>
@@ -115,7 +115,7 @@ export function PersonsPage() {
                 if (!gKey.trim()) return;
                 let props = {};
                 try { props = JSON.parse(gProps); } catch { /* ignore */ }
-                await apiV2.upsertGroup(currentProject.id, { group_type: gType.trim(), group_key: gKey.trim(), properties: props });
+                await api.upsertGroup(currentProject.id, { group_type: gType.trim(), group_key: gKey.trim(), properties: props });
                 setGKey('');
                 load();
               }}
@@ -148,7 +148,7 @@ export function PersonsPage() {
               size="sm"
               onClick={async () => {
                 if (!cName.trim() || !cEvent.trim()) return;
-                await apiV2.createCohort(currentProject.id, {
+                await api.createCohort(currentProject.id, {
                   name: cName.trim(),
                   definition: { match: 'all', conditions: [{ kind: 'event', event: cEvent.trim(), min_count: 1, days: cDays }] },
                 });
@@ -167,7 +167,7 @@ export function PersonsPage() {
                   <span className="font-medium text-foreground">{c.name}</span>
                   <p className="text-[11px] text-muted">{c.member_count} members</p>
                 </div>
-                <Button variant="ghost" size="icon" onClick={async () => { await apiV2.deleteCohort(currentProject.id, c.id); load(); }}>
+                <Button variant="ghost" size="icon" onClick={async () => { await api.deleteCohort(currentProject.id, c.id); load(); }}>
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               </div>

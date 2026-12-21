@@ -18,10 +18,12 @@ func init() {
 }
 
 type SQLiteStore struct {
-	db        *sql.DB
-	roDB      *sql.DB
-	dbPath    string
-	replayDir string
+	db *sql.DB
+	// explorerDB serves the SQL explorer: read-only, and a connection is
+	// closed after each query instead of going back to the pool.
+	explorerDB *sql.DB
+	dbPath     string
+	replayDir  string
 }
 
 func Open(dbPath, replayDir string) (*store.Bundle, error) {
@@ -78,16 +80,19 @@ func Open(dbPath, replayDir string) (*store.Bundle, error) {
 		return nil, fmt.Errorf("migrate sqlite: %w", err)
 	}
 
-	// Open a dedicated read-only pool for the SQL Explorer when backed by a file.
 	if !isMemory {
-		roDSN := dbPath + "?mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(3000)"
+		roDSN := dbPath + "?mode=ro&_pragma=busy_timeout(3000)"
 		if strings.Contains(dbPath, "?") {
-			roDSN = dbPath + "&mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(3000)"
+			roDSN = dbPath + "&mode=ro&_pragma=busy_timeout(3000)"
 		}
-		if ro, err := sql.Open("sqlite", roDSN); err == nil {
-			ro.SetMaxOpenConns(2)
-			s.roDB = ro
+		ro, err := sql.Open("sqlite", roDSN)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open sqlite explorer: %w", err)
 		}
+		ro.SetMaxOpenConns(2)
+		ro.SetMaxIdleConns(0)
+		s.explorerDB = ro
 	}
 
 	return &store.Bundle{
@@ -95,16 +100,16 @@ func Open(dbPath, replayDir string) (*store.Bundle, error) {
 		Events:        s,
 		Replays:       s,
 		Identity:      s,
-		FlagsV2:       s,
+		Flags:         s,
 		Experiments:   s,
-		AnalyticsV2:   s,
+		Analytics:     s,
 		Observability: s,
 		Ping: func(ctx context.Context) error {
 			return db.PingContext(ctx)
 		},
 		Close: func() error {
-			if s.roDB != nil {
-				_ = s.roDB.Close()
+			if s.explorerDB != nil {
+				_ = s.explorerDB.Close()
 			}
 			return db.Close()
 		},

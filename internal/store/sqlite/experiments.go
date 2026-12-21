@@ -206,7 +206,7 @@ func (s *SQLiteStore) ListExperiments(ctx context.Context, projectID string) ([]
 		        e.significance_level, e.auto_stop_on_guardrail, e.winner_variant, e.started_at, e.ended_at,
 		        e.created_at, e.updated_at
 		 FROM experiments e
-		 LEFT JOIN feature_flags_v2 f ON f.id = e.flag_id
+		 LEFT JOIN feature_flags f ON f.id = e.flag_id
 		 WHERE e.project_id = ?
 		 ORDER BY e.created_at DESC`,
 		projectID,
@@ -235,7 +235,7 @@ func (s *SQLiteStore) GetExperiment(ctx context.Context, projectID, expID string
 		        e.significance_level, e.auto_stop_on_guardrail, e.winner_variant, e.started_at, e.ended_at,
 		        e.created_at, e.updated_at
 		 FROM experiments e
-		 LEFT JOIN feature_flags_v2 f ON f.id = e.flag_id
+		 LEFT JOIN feature_flags f ON f.id = e.flag_id
 		 WHERE e.project_id = ? AND e.id = ?`,
 		projectID, expID,
 	)

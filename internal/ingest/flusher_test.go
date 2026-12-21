@@ -34,12 +34,6 @@ func (m *mockEventStore) QueryEvents(ctx context.Context, q store.EventQuery) (*
 func (m *mockEventStore) ListEventNames(ctx context.Context, projectID string, start, end time.Time) ([]string, error) {
 	return nil, nil
 }
-func (m *mockEventStore) QueryFunnel(ctx context.Context, projectID string, steps []string, start, end time.Time) (*store.FunnelReport, error) {
-	return nil, nil
-}
-func (m *mockEventStore) QueryRetention(ctx context.Context, projectID string, start, end time.Time, weeks int) (*store.RetentionReport, error) {
-	return nil, nil
-}
 
 func TestBatchFlusherThresholdAndGracefulShutdown(t *testing.T) {
 	ms := &mockEventStore{}

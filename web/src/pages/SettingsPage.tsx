@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { QuerySettings } from '@/components/insights/QuerySettings';
 import {
   AlertCircle,
   Check,
@@ -315,6 +316,8 @@ export function SettingsPage() {
               </div>
             </form>
           </Card>
+
+          <QuerySettings projectId={currentProject.id} />
 
           <Card className="p-5 space-y-4">
             <div className="flex items-center justify-between">

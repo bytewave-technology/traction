@@ -201,13 +201,13 @@ func (s *Server) handlePowerCalculator(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"baseline_rate":     baselineRate,
-		"mean":              mean,
-		"stddev":            stddev,
+		"baseline_rate":      baselineRate,
+		"mean":               mean,
+		"stddev":             stddev,
 		"observed_users_30d": observedUsers30d,
-		"per_variant":       perVariant,
-		"total_required":    totalRequired,
-		"estimated_days":    estDays,
+		"per_variant":        perVariant,
+		"total_required":     totalRequired,
+		"estimated_days":     estDays,
 	})
 }
 
@@ -243,7 +243,7 @@ func (s *Server) handleCreateExperiment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if req.EnvironmentID == "" {
-		if envs, err := s.bundle.FlagsV2.ListEnvironments(r.Context(), projectID); err == nil && len(envs) > 0 {
+		if envs, err := s.bundle.Flags.ListEnvironments(r.Context(), projectID); err == nil && len(envs) > 0 {
 			req.EnvironmentID = envs[0].ID
 		}
 	}
@@ -295,7 +295,7 @@ func (s *Server) handleUpdateExperimentAction(w http.ResponseWriter, r *http.Req
 		}
 		exp.EndedAt = nil
 		// Sync flag default weights & enable it in target environment!
-		if f, err := s.bundle.FlagsV2.GetFlagV2(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil && f.Config != nil {
+		if f, err := s.bundle.Flags.GetFlag(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil && f.Config != nil {
 			weights := map[string]int{}
 			for _, v := range exp.Variants {
 				weights[v.Key] = v.WeightBps
@@ -303,7 +303,7 @@ func (s *Server) handleUpdateExperimentAction(w http.ResponseWriter, r *http.Req
 			f.Config.Enabled = true
 			f.Config.DefaultWeights = weights
 			f.Config.RolloutBps = exp.TrafficAllocationBps
-			_, _ = s.bundle.FlagsV2.UpdateFlagConfigV2(r.Context(), projectID, exp.FlagID, exp.EnvironmentID, f.Config, actorID, "Started experiment: "+exp.Name)
+			_, _ = s.bundle.Flags.UpdateFlagConfig(r.Context(), projectID, exp.FlagID, exp.EnvironmentID, f.Config, actorID, "Started experiment: "+exp.Name)
 			s.streamHub.Publish(exp.EnvironmentID, f.Key, "experiment_started")
 		}
 	case "pause":
@@ -325,12 +325,12 @@ func (s *Server) handleUpdateExperimentAction(w http.ResponseWriter, r *http.Req
 		exp.WinnerVariant = winner
 		exp.EndedAt = &now
 		// Promote winning variant to 100% on the linked flag atomically!
-		if f, err := s.bundle.FlagsV2.GetFlagV2(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil && f.Config != nil {
+		if f, err := s.bundle.Flags.GetFlag(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil && f.Config != nil {
 			f.Config.Enabled = true
 			f.Config.DefaultVariantKey = winner
 			f.Config.DefaultWeights = map[string]int{}
 			f.Config.RolloutBps = 10000
-			_, _ = s.bundle.FlagsV2.UpdateFlagConfigV2(r.Context(), projectID, exp.FlagID, exp.EnvironmentID, f.Config, actorID, fmt.Sprintf("Shipped winner %q from experiment %s", winner, exp.Name))
+			_, _ = s.bundle.Flags.UpdateFlagConfig(r.Context(), projectID, exp.FlagID, exp.EnvironmentID, f.Config, actorID, fmt.Sprintf("Shipped winner %q from experiment %s", winner, exp.Name))
 			s.streamHub.Publish(exp.EnvironmentID, f.Key, "experiment_shipped")
 			s.webhooks.Emit(projectID, "experiment.shipped", fmt.Sprintf("Experiment `%s` shipped winner `%s` on flag `%s`", exp.Name, winner, f.Key), map[string]any{"experiment_id": exp.ID, "winner": winner, "flag_key": f.Key})
 		}
@@ -385,7 +385,7 @@ func (s *Server) handleExperimentResults(w http.ResponseWriter, r *http.Request)
 	breakdown := strings.TrimSpace(r.URL.Query().Get("breakdown"))
 	flagKey := exp.FlagKey
 	if flagKey == "" {
-		if f, err := s.bundle.FlagsV2.GetFlagV2(r.Context(), projectID, exp.FlagID, ""); err == nil {
+		if f, err := s.bundle.Flags.GetFlag(r.Context(), projectID, exp.FlagID, ""); err == nil {
 			flagKey = f.Key
 		}
 	}
@@ -460,9 +460,9 @@ func (s *Server) handleExperimentResults(w http.ResponseWriter, r *http.Request)
 						exp.Status = store.ExperimentStatusPaused
 						exp.UpdatedAt = now
 						_ = s.bundle.Experiments.UpdateExperiment(r.Context(), exp)
-						if f, err := s.bundle.FlagsV2.GetFlagV2(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil && f.Config != nil {
+						if f, err := s.bundle.Flags.GetFlag(r.Context(), projectID, exp.FlagID, exp.EnvironmentID); err == nil && f.Config != nil {
 							f.Config.Enabled = false
-							_, _ = s.bundle.FlagsV2.UpdateFlagConfigV2(r.Context(), projectID, exp.FlagID, exp.EnvironmentID, f.Config, "guardrail", res.WarningText)
+							_, _ = s.bundle.Flags.UpdateFlagConfig(r.Context(), projectID, exp.FlagID, exp.EnvironmentID, f.Config, "guardrail", res.WarningText)
 							s.streamHub.Publish(exp.EnvironmentID, f.Key, "guardrail_auto_stop")
 						}
 						s.webhooks.Emit(projectID, "experiment.guardrail", res.WarningText, map[string]any{"experiment_id": exp.ID, "metric": m.Name, "variant": vc.VariantKey})

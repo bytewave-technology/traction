@@ -51,9 +51,9 @@ func TestVerifyDNSCNAMEAndFlattening(t *testing.T) {
 	mgr := NewManager(nil)
 	mgr.SetResolver(fakeDNS{
 		cnames: map[string]string{
-			"e.acme.io":      "dal.tryhangar.run.",
-			"wrong.acme.io":  "other.provider.net.",
-			"flat.acme.io":   "flat.acme.io.",
+			"e.acme.io":     "dal.tryhangar.run.",
+			"wrong.acme.io": "other.provider.net.",
+			"flat.acme.io":  "flat.acme.io.",
 		},
 		hosts: map[string][]string{
 			"flat.acme.io":      {"198.51.100.42"},

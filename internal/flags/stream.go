@@ -81,7 +81,7 @@ func (h *StreamHub) Publish(envID, flagKey, reason string) int64 {
 
 func (h *StreamHub) PublishAll(reason string) int64 {
 	ver := h.version.Add(1)
-	InvalidateAllV2()
+	InvalidateAll()
 	now := time.Now().UTC()
 
 	h.mu.RLock()

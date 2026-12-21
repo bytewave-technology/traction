@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// --- Phase 0: Identity, Persons, Groups & Cohorts ---
+// --- Identity, Persons, Groups & Cohorts ---
 
 type Person struct {
 	ID             string         `json:"id"`
@@ -25,6 +25,18 @@ type Group struct {
 	PropertiesJSON string         `json:"-"`
 	Properties     map[string]any `json:"properties"`
 	UpdatedAt      time.Time      `json:"updated_at"`
+}
+
+// MaxGroupTypes is how many group types (workspace, organization...) a
+// project may have: each one is a column of the events table.
+const MaxGroupTypes = 5
+
+// GroupType maps a project's group type to the events column that holds its
+// key (group_0 .. group_4).
+type GroupType struct {
+	GroupType  string    `json:"group_type"`
+	GroupIndex int       `json:"group_index"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 type CohortCondition struct {
@@ -66,9 +78,20 @@ type ProjectSettings struct {
 	CaptureConsole    bool    `json:"capture_console"`
 	CaptureNetwork    bool    `json:"capture_network"`
 	RetentionDays     int     `json:"retention_days"`
+	// TestAccountFilters leave internal traffic out of a query that asks
+	// for it (filter_test_accounts).
+	TestAccountFilters []PropertyFilter `json:"test_account_filters"`
+	// PathCleaningRules turn URLs with ids into one path each:
+	// /w/ws_123/p/9 and /w/ws_456/p/1 both read /w/:workspace/p/:project.
+	PathCleaningRules []PathCleaningRule `json:"path_cleaning_rules"`
 }
 
-// --- Phase 1: Environments & Feature Flags Pro ---
+type PathCleaningRule struct {
+	Regex string `json:"regex"`
+	Alias string `json:"alias"`
+}
+
+// --- Environments & Feature Flags ---
 
 const (
 	FlagTypeBoolean = "boolean"
@@ -143,7 +166,7 @@ type FlagScheduleStep struct {
 	Applied    bool           `json:"applied,omitempty"`
 }
 
-type FlagConfigV2 struct {
+type FlagConfig struct {
 	ID                string             `json:"id"`
 	FlagID            string             `json:"flag_id"`
 	EnvironmentID     string             `json:"environment_id"`
@@ -161,7 +184,7 @@ type FlagConfigV2 struct {
 	UpdatedAt         time.Time          `json:"updated_at"`
 }
 
-type FeatureFlagV2 struct {
+type FeatureFlag struct {
 	ID            string        `json:"id"`
 	ProjectID     string        `json:"project_id"`
 	Key           string        `json:"key"`
@@ -178,7 +201,7 @@ type FeatureFlagV2 struct {
 	HashAttribute string        `json:"hash_attribute"` // default "distinct_id"
 	NamespaceID   string        `json:"namespace_id,omitempty"`
 	Variants      []FlagVariant `json:"variants"`
-	Config        *FlagConfigV2 `json:"config,omitempty"`
+	Config        *FlagConfig   `json:"config,omitempty"`
 	EvalCount7d   int64         `json:"eval_count_7d"`
 	LastEvalAt    *time.Time    `json:"last_eval_at,omitempty"`
 	IsStale       bool          `json:"is_stale"`
@@ -218,23 +241,23 @@ type FlagDefinitionsBundle struct {
 	ProjectID      string                 `json:"project_id"`
 	Version        int64                  `json:"version"`
 	GeneratedAt    time.Time              `json:"generated_at"`
-	Flags          []FeatureFlagV2        `json:"flags"`
+	Flags          []FeatureFlag          `json:"flags"`
 	Segments       map[string]FlagSegment `json:"segments"`
 	Cohorts        map[string]Cohort      `json:"cohorts,omitempty"`
 	Namespaces     map[string]Namespace   `json:"namespaces,omitempty"`
 	ReplayEnabled  bool                   `json:"replay_enabled"`
 }
 
-// --- Phase 2: Experiments, Namespaces & Metrics ---
+// --- Experiments, Namespaces & Metrics ---
 
 type Namespace struct {
-	ID          string             `json:"id"`
-	ProjectID   string             `json:"project_id"`
-	Key         string             `json:"key"`
-	Name        string             `json:"name"`
-	Description string             `json:"description"`
-	Allocations map[string][2]int  `json:"allocations"` // experiment_id -> [startBps, endBps)
-	CreatedAt   time.Time          `json:"created_at"`
+	ID          string            `json:"id"`
+	ProjectID   string            `json:"project_id"`
+	Key         string            `json:"key"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Allocations map[string][2]int `json:"allocations"` // experiment_id -> [startBps, endBps)
+	CreatedAt   time.Time         `json:"created_at"`
 }
 
 const (
@@ -315,13 +338,13 @@ type Experiment struct {
 }
 
 type ExperimentRawVariantData struct {
-	VariantKey   string
-	Users        int64
-	Conversions  int64
-	Sum          float64
-	SumSquares   float64
-	DenomSum     float64
-	Values       []float64
+	VariantKey  string
+	Users       int64
+	Conversions int64
+	Sum         float64
+	SumSquares  float64
+	DenomSum    float64
+	Values      []float64
 }
 
 type ExperimentHealthData struct {
@@ -332,7 +355,7 @@ type ExperimentHealthData struct {
 	BreakdownOptions []string
 }
 
-// --- Phase 3: Actions, Dashboards, Insights, Analytics v2 & SQL ---
+// --- Actions, Dashboards, Insights, Product Analytics & SQL ---
 
 type ActionStep struct {
 	EventName   string `json:"event_name"`
@@ -390,23 +413,37 @@ type Insight struct {
 	UpdatedAt   time.Time      `json:"updated_at"`
 }
 
+// PropertyFilter narrows the events a query reads.
+//
+// Source "event" (the default) reads the event's own properties and columns,
+// "person" the properties of the event's person, "group" the properties of
+// the event's group of GroupType, and "cohort" membership of the cohort whose
+// id is Value (operator "in" or "not_in").
+//
+// Operators: equals, not_equals (a list value means any of / none of),
+// contains, not_contains (case-insensitive), regex, not_regex, gt, gte, lt,
+// lte, exists, not_exists.
 type PropertyFilter struct {
-	Source   string `json:"source,omitempty"` // "event" (default), "person", "group"
-	Property string `json:"property"`
-	Operator string `json:"operator"` // equals, not_equals, contains, gt, gte, lt, lte, exists
-	Value    any    `json:"value"`
+	Source    string `json:"source,omitempty"`
+	Property  string `json:"property"`
+	Operator  string `json:"operator"`
+	Value     any    `json:"value"`
+	GroupType string `json:"group_type,omitempty"`
 }
 
-type FunnelQueryV2 struct {
+type FunnelQuery struct {
 	ProjectID     string           `json:"project_id"`
 	Steps         []string         `json:"steps"`
 	Start         time.Time        `json:"start"`
 	End           time.Time        `json:"end"`
 	WindowSeconds int64            `json:"window_seconds"` // 0 = entire range
 	OrderMode     string           `json:"order_mode"`     // "strict" | "any"
-	Breakdown     string           `json:"breakdown"`      // e.g. "device_type", "country", "utm_source", "prop:plan", "flag:checkout-v2"
+	Breakdown     string           `json:"breakdown"`      // e.g. "device_type", "country", "utm_source", "prop:plan", "flag:new-checkout"
 	Filters       []PropertyFilter `json:"filters"`
 	CohortID      string           `json:"cohort_id"`
+	// GroupType counts groups of that type (workspaces) instead of persons.
+	GroupType          string `json:"group_type"`
+	FilterTestAccounts bool   `json:"filter_test_accounts"`
 }
 
 type FunnelBreakdownReport struct {
@@ -415,7 +452,7 @@ type FunnelBreakdownReport struct {
 	DropOffIDs map[int][]string         `json:"drop_off_sessions,omitempty"`
 }
 
-type RetentionQueryV2 struct {
+type RetentionQuery struct {
 	ProjectID   string           `json:"project_id"`
 	Start       time.Time        `json:"start"`
 	End         time.Time        `json:"end"`
@@ -425,24 +462,68 @@ type RetentionQueryV2 struct {
 	ReturnEvent string           `json:"return_event"` // "" = any
 	Filters     []PropertyFilter `json:"filters"`
 	CohortID    string           `json:"cohort_id"`
+	// GroupType follows groups of that type instead of persons.
+	GroupType          string `json:"group_type"`
+	FilterTestAccounts bool   `json:"filter_test_accounts"`
 }
 
 type TrendsQuery struct {
-	ProjectID   string           `json:"project_id"`
-	Start       time.Time        `json:"start"`
-	End         time.Time        `json:"end"`
-	Interval    string           `json:"interval"`    // "hour" | "day" | "week"
-	Aggregation string           `json:"aggregation"` // "total" | "unique_users" | "sum" | "avg"
-	Series      []string         `json:"series"`      // event names
-	Property    string           `json:"property"`    // optional for sum/avg
-	Breakdown   string           `json:"breakdown"`
-	Filters     []PropertyFilter `json:"filters"`
+	ProjectID string        `json:"project_id"`
+	Start     time.Time     `json:"start"`
+	End       time.Time     `json:"end"`
+	Interval  string        `json:"interval"` // "hour" | "day" | "week" | "month"
+	Series    []TrendSeries `json:"series"`
+	// Formulas combine the series by letter, A being the first:
+	// "B / A * 100" is the share of A that did B.
+	Formulas []string `json:"formulas"`
+	// Breakdown splits each series by a property: an event property or
+	// column ("$pathname", "plan"), "person:<key>" or "group:<type>:<key>".
+	Breakdown      string `json:"breakdown"`
+	BreakdownLimit int    `json:"breakdown_limit"`
+	// Filters apply to every series, on top of each series' own.
+	Filters            []PropertyFilter `json:"filters"`
+	FilterTestAccounts bool             `json:"filter_test_accounts"`
+	// CompareToPrevious adds each series over the period just before.
+	CompareToPrevious bool `json:"compare_to_previous"`
+}
+
+// TrendSeries is one line of a trend: which events, and how to count them.
+type TrendSeries struct {
+	Event string `json:"event"`
+	Name  string `json:"name,omitempty"`
+	// Math: "total" (events), "unique_users", "unique_groups" (of
+	// MathGroupType), "unique_sessions", or "sum", "avg", "min", "max" of
+	// MathProperty.
+	Math          string           `json:"math"`
+	MathProperty  string           `json:"math_property,omitempty"`
+	MathGroupType string           `json:"math_group_type,omitempty"`
+	Filters       []PropertyFilter `json:"filters,omitempty"`
+}
+
+// UnmarshalJSON also takes a bare event name: "series": ["$pageview"].
+func (t *TrendSeries) UnmarshalJSON(b []byte) error {
+	var name string
+	if err := json.Unmarshal(b, &name); err == nil {
+		*t = TrendSeries{Event: name}
+		return nil
+	}
+	type plain TrendSeries
+	return json.Unmarshal(b, (*plain)(t))
 }
 
 type TrendSeriesResult struct {
-	Name   string             `json:"name"`
-	Points map[string]float64 `json:"points"` // bucket label -> value
-	Total  float64            `json:"total"`
+	// Label is the series letter (A, B...) or the formula.
+	Label          string `json:"label"`
+	Name           string `json:"name"`
+	Event          string `json:"event,omitempty"`
+	Math           string `json:"math,omitempty"`
+	BreakdownValue string `json:"breakdown_value,omitempty"`
+	IsFormula      bool   `json:"is_formula,omitempty"`
+	// Compare is "previous" for a series over the period before; its points
+	// are keyed by the current period's buckets, in order.
+	Compare string             `json:"compare,omitempty"`
+	Points  map[string]float64 `json:"points"`
+	Total   float64            `json:"total"`
 }
 
 type TrendsReport struct {
@@ -477,14 +558,14 @@ type StickinessReport struct {
 }
 
 type SQLQueryResult struct {
-	Columns    []string         `json:"columns"`
-	Rows       [][]any          `json:"rows"`
-	RowCount   int              `json:"row_count"`
-	Truncated  bool             `json:"truncated"`
-	DurationMs int64            `json:"duration_ms"`
+	Columns    []string `json:"columns"`
+	Rows       [][]any  `json:"rows"`
+	RowCount   int      `json:"row_count"`
+	Truncated  bool     `json:"truncated"`
+	DurationMs int64    `json:"duration_ms"`
 }
 
-// --- Phase 4: Error Tracking & Source Maps ---
+// --- Error Tracking & Source Maps ---
 
 type ErrorFrame struct {
 	Filename string `json:"filename"`
@@ -494,38 +575,38 @@ type ErrorFrame struct {
 }
 
 type ErrorIssue struct {
-	ID              string         `json:"id"`
-	ProjectID       string         `json:"project_id"`
-	Fingerprint     string         `json:"fingerprint"`
-	Type            string         `json:"type"`
-	Title           string         `json:"title"`
-	Culprit         string         `json:"culprit"`
-	Status          string         `json:"status"` // open, resolved, ignored
-	Release         string         `json:"release"`
-	FirstSeenAt     time.Time      `json:"first_seen_at"`
-	LastSeenAt      time.Time      `json:"last_seen_at"`
-	Occurrences     int64          `json:"occurrences"`
-	AffectedUsers   int64          `json:"affected_users"`
+	ID              string                      `json:"id"`
+	ProjectID       string                      `json:"project_id"`
+	Fingerprint     string                      `json:"fingerprint"`
+	Type            string                      `json:"type"`
+	Title           string                      `json:"title"`
+	Culprit         string                      `json:"culprit"`
+	Status          string                      `json:"status"` // open, resolved, ignored
+	Release         string                      `json:"release"`
+	FirstSeenAt     time.Time                   `json:"first_seen_at"`
+	LastSeenAt      time.Time                   `json:"last_seen_at"`
+	Occurrences     int64                       `json:"occurrences"`
+	AffectedUsers   int64                       `json:"affected_users"`
 	FlagCorrelation map[string]map[string]int64 `json:"flag_correlation,omitempty"`
 }
 
 type ErrorEvent struct {
-	ID              string         `json:"id"`
-	IssueID         string         `json:"issue_id"`
-	ProjectID       string         `json:"project_id"`
-	Message         string         `json:"message"`
-	StackTrace      string         `json:"stack_trace"`
-	Frames          []ErrorFrame   `json:"frames"`
-	DistinctID      string         `json:"distinct_id"`
-	SessionID       string         `json:"session_id"`
-	ReplayID        string         `json:"replay_id,omitempty"`
-	URL             string         `json:"url"`
-	Browser         string         `json:"browser"`
-	OS              string         `json:"os"`
-	Release         string         `json:"release"`
-	ActiveFlags     map[string]any `json:"active_flags"`
-	Context         map[string]any `json:"context"`
-	Timestamp       time.Time      `json:"timestamp"`
+	ID          string         `json:"id"`
+	IssueID     string         `json:"issue_id"`
+	ProjectID   string         `json:"project_id"`
+	Message     string         `json:"message"`
+	StackTrace  string         `json:"stack_trace"`
+	Frames      []ErrorFrame   `json:"frames"`
+	DistinctID  string         `json:"distinct_id"`
+	SessionID   string         `json:"session_id"`
+	ReplayID    string         `json:"replay_id,omitempty"`
+	URL         string         `json:"url"`
+	Browser     string         `json:"browser"`
+	OS          string         `json:"os"`
+	Release     string         `json:"release"`
+	ActiveFlags map[string]any `json:"active_flags"`
+	Context     map[string]any `json:"context"`
+	Timestamp   time.Time      `json:"timestamp"`
 }
 
 type SourceMapRecord struct {
@@ -538,7 +619,7 @@ type SourceMapRecord struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// --- Phase 5: Surveys & Webhooks ---
+// --- Surveys & Webhooks ---
 
 type SurveyQuestion struct {
 	ID       string   `json:"id"`
@@ -582,18 +663,18 @@ type SurveyResponse struct {
 }
 
 type Webhook struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"project_id"`
-	Name        string    `json:"name"`
-	URL         string    `json:"url"`
-	Secret      string    `json:"secret,omitempty"`
-	Format      string    `json:"format"` // "json", "slack", "discord"
-	Events      []string  `json:"events"` // flag.updated, experiment.srm, experiment.guardrail, error.created, error.spike, survey.response, event.*
-	Enabled     bool      `json:"enabled"`
-	LastStatus  int       `json:"last_status"`
-	LastError   string    `json:"last_error,omitempty"`
+	ID          string     `json:"id"`
+	ProjectID   string     `json:"project_id"`
+	Name        string     `json:"name"`
+	URL         string     `json:"url"`
+	Secret      string     `json:"secret,omitempty"`
+	Format      string     `json:"format"` // "json", "slack", "discord"
+	Events      []string   `json:"events"` // flag.updated, experiment.srm, experiment.guardrail, error.created, error.spike, survey.response, event.*
+	Enabled     bool       `json:"enabled"`
+	LastStatus  int        `json:"last_status"`
+	LastError   string     `json:"last_error,omitempty"`
 	LastFiredAt *time.Time `json:"last_fired_at,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 // --- Extended Store Interfaces ---
@@ -613,11 +694,15 @@ type IdentityStore interface {
 	UpdateCohort(ctx context.Context, c *Cohort) error
 	DeleteCohort(ctx context.Context, projectID, cohortID string) error
 	EvaluateCohortMembers(ctx context.Context, projectID string, def CohortDefinition) (map[string]bool, error)
+	// GroupTypeIndex gives the events column of a group type, mapping the
+	// type to the next free column the first time it is seen.
+	GroupTypeIndex(ctx context.Context, projectID, groupType string) (int, error)
+	ListGroupTypes(ctx context.Context, projectID string) ([]GroupType, error)
 	GetProjectSettings(ctx context.Context, projectID string) (*ProjectSettings, error)
 	UpsertProjectSettings(ctx context.Context, s *ProjectSettings) error
 }
 
-type FlagsV2Store interface {
+type FlagStore interface {
 	ListEnvironments(ctx context.Context, projectID string) ([]Environment, error)
 	GetEnvironment(ctx context.Context, projectID, envID string) (*Environment, error)
 	GetEnvironmentByKey(ctx context.Context, projectID, key string) (*Environment, error)
@@ -625,17 +710,17 @@ type FlagsV2Store interface {
 	RotateEnvironmentKeys(ctx context.Context, projectID, envID, pubKey, secKey string) (*Environment, error)
 	ResolveAPIKey(ctx context.Context, apiKey string) (*APIKeyContext, error)
 
-	ListFlagsV2(ctx context.Context, projectID, envID string, includeArchived bool) ([]FeatureFlagV2, error)
-	GetFlagV2(ctx context.Context, projectID, flagID, envID string) (*FeatureFlagV2, error)
-	GetFlagV2ByKey(ctx context.Context, projectID, flagKey, envID string) (*FeatureFlagV2, error)
-	CreateFlagV2(ctx context.Context, flag *FeatureFlagV2, cfg *FlagConfigV2, actorID, reason string) error
-	UpdateFlagMetaV2(ctx context.Context, flag *FeatureFlagV2) error
-	UpdateFlagConfigV2(ctx context.Context, projectID, flagID, envID string, cfg *FlagConfigV2, actorID, reason string) (*FlagConfigV2, error)
-	CopyFlagConfigV2(ctx context.Context, projectID, flagID, fromEnvID, toEnvID, actorID, reason string) (*FlagConfigV2, error)
-	ArchiveFlagV2(ctx context.Context, projectID, flagID string, archived bool) error
-	DeleteFlagV2(ctx context.Context, projectID, flagID string) error
+	ListFlags(ctx context.Context, projectID, envID string, includeArchived bool) ([]FeatureFlag, error)
+	GetFlag(ctx context.Context, projectID, flagID, envID string) (*FeatureFlag, error)
+	GetFlagByKey(ctx context.Context, projectID, flagKey, envID string) (*FeatureFlag, error)
+	CreateFlag(ctx context.Context, flag *FeatureFlag, cfg *FlagConfig, actorID, reason string) error
+	UpdateFlagMeta(ctx context.Context, flag *FeatureFlag) error
+	UpdateFlagConfig(ctx context.Context, projectID, flagID, envID string, cfg *FlagConfig, actorID, reason string) (*FlagConfig, error)
+	CopyFlagConfig(ctx context.Context, projectID, flagID, fromEnvID, toEnvID, actorID, reason string) (*FlagConfig, error)
+	ArchiveFlag(ctx context.Context, projectID, flagID string, archived bool) error
+	DeleteFlag(ctx context.Context, projectID, flagID string) error
 	ListFlagRevisions(ctx context.Context, flagID, envID string, limit int) ([]FlagRevision, error)
-	RollbackFlagConfigV2(ctx context.Context, projectID, flagID, envID string, targetVersion int, actorID, reason string) (*FlagConfigV2, error)
+	RollbackFlagConfig(ctx context.Context, projectID, flagID, envID string, targetVersion int, actorID, reason string) (*FlagConfig, error)
 	BuildDefinitionsBundle(ctx context.Context, envID string) (*FlagDefinitionsBundle, error)
 	ApplyDueFlagSchedules(ctx context.Context, now time.Time) ([]struct {
 		ProjectID     string
@@ -671,7 +756,7 @@ type ExperimentStore interface {
 	QueryMetricBaseline(ctx context.Context, projectID string, metric *Metric, days int) (rate float64, mean float64, stddev float64, users int64, err error)
 }
 
-type AnalyticsV2Store interface {
+type AnalyticsStore interface {
 	ListActions(ctx context.Context, projectID string) ([]Action, error)
 	CreateAction(ctx context.Context, a *Action) error
 	UpdateAction(ctx context.Context, a *Action) error
@@ -686,13 +771,14 @@ type AnalyticsV2Store interface {
 	UpdateDashboard(ctx context.Context, d *Dashboard) error
 	DeleteDashboard(ctx context.Context, projectID, dashID string) error
 
+	GetInsight(ctx context.Context, projectID, insightID string) (*Insight, error)
 	ListInsights(ctx context.Context, projectID, dashID string) ([]Insight, error)
 	CreateInsight(ctx context.Context, ins *Insight) error
 	UpdateInsight(ctx context.Context, ins *Insight) error
 	DeleteInsight(ctx context.Context, projectID, insightID string) error
 
-	QueryFunnelV2(ctx context.Context, q FunnelQueryV2) (*FunnelBreakdownReport, error)
-	QueryRetentionV2(ctx context.Context, q RetentionQueryV2) (*RetentionReport, error)
+	QueryFunnel(ctx context.Context, q FunnelQuery) (*FunnelBreakdownReport, error)
+	QueryRetention(ctx context.Context, q RetentionQuery) (*RetentionReport, error)
 	QueryTrends(ctx context.Context, q TrendsQuery) (*TrendsReport, error)
 	QueryPaths(ctx context.Context, projectID, mode string, start, end time.Time, maxSteps int) (*PathsReport, error)
 	QueryStickiness(ctx context.Context, projectID, eventName string, start, end time.Time) (*StickinessReport, error)

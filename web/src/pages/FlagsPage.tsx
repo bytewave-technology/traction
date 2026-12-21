@@ -15,10 +15,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  apiV2,
+  api,
   type Environment,
   type EvalTraceResult,
-  type FeatureFlagV2,
+  type FeatureFlag,
   type FlagCondition,
   type FlagOverride,
   type FlagPrerequisite,
@@ -26,7 +26,7 @@ import {
   type FlagRuleGroup,
   type FlagSegment,
   type FlagVariant,
-} from '@/lib/api_v2';
+} from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -64,13 +64,13 @@ export function FlagsPage() {
   const [tab, setTab] = useState<'flags' | 'segments' | 'playground' | 'sdks'>('flags');
   const [envs, setEnvs] = useState<Environment[]>([]);
   const [envId, setEnvId] = useState('');
-  const [flags, setFlags] = useState<FeatureFlagV2[]>([]);
+  const [flags, setFlags] = useState<FeatureFlag[]>([]);
   const [segments, setSegments] = useState<FlagSegment[]>([]);
   const [copiedKey, setCopiedKey] = useState('');
 
   // Create / Edit Modal
   const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<FeatureFlagV2 | null>(null);
+  const [editing, setEditing] = useState<FeatureFlag | null>(null);
   const [keyVal, setKeyVal] = useState('');
   const [nameVal, setNameVal] = useState('');
   const [descVal, setDescVal] = useState('');
@@ -93,7 +93,7 @@ export function FlagsPage() {
   const [formErr, setFormErr] = useState('');
 
   // History Modal
-  const [histFlag, setHistFlag] = useState<FeatureFlagV2 | null>(null);
+  const [histFlag, setHistFlag] = useState<FeatureFlag | null>(null);
   const [revisions, setRevisions] = useState<FlagRevision[]>([]);
 
   // Segment Modal
@@ -113,7 +113,7 @@ export function FlagsPage() {
 
   const loadEnvs = useCallback(async () => {
     if (!currentProject) return;
-    const res = await apiV2.listEnvironments(currentProject.id);
+    const res = await api.listEnvironments(currentProject.id);
     const list = res.environments || [];
     setEnvs(list);
     if (list.length > 0 && (!envId || !list.some((e) => e.id === envId))) {
@@ -124,8 +124,8 @@ export function FlagsPage() {
   const loadData = useCallback(async () => {
     if (!currentProject || !envId) return;
     const [fRes, sRes] = await Promise.all([
-      apiV2.listFlagsV2(currentProject.id, envId),
-      apiV2.listSegments(currentProject.id),
+      api.listFlags(currentProject.id, envId),
+      api.listSegments(currentProject.id),
     ]);
     setFlags(fRes.flags || []);
     setSegments(sRes.segments || []);
@@ -167,7 +167,7 @@ export function FlagsPage() {
     if (newFlagTrigger > 0) openCreate();
   }, [newFlagTrigger, openCreate]);
 
-  const openEdit = (f: FeatureFlagV2) => {
+  const openEdit = (f: FeatureFlag) => {
     setEditing(f);
     setKeyVal(f.key);
     setNameVal(f.name || f.key);
@@ -221,11 +221,11 @@ export function FlagsPage() {
     }
   };
 
-  const handleToggle = async (f: FeatureFlagV2, next: boolean) => {
+  const handleToggle = async (f: FeatureFlag, next: boolean) => {
     if (!currentProject || !envId || !f.config) return;
     setFlags((prev) => prev.map((x) => (x.id === f.id ? { ...x, config: { ...x.config!, enabled: next } } : x)));
     try {
-      await apiV2.updateFlagConfigV2(
+      await api.updateFlagConfig(
         currentProject.id,
         f.id,
         envId,
@@ -238,9 +238,9 @@ export function FlagsPage() {
     }
   };
 
-  const handleQuickRollout = async (f: FeatureFlagV2, pct: number) => {
+  const handleQuickRollout = async (f: FeatureFlag, pct: number) => {
     if (!currentProject || !envId || !f.config) return;
-    await apiV2.updateFlagConfigV2(
+    await api.updateFlagConfig(
       currentProject.id,
       f.id,
       envId,
@@ -268,16 +268,16 @@ export function FlagsPage() {
         prerequisites: prereqsVal.filter((p) => p.flag_key.trim() !== ''),
       };
       if (editing) {
-        await apiV2.updateFlagMetaV2(currentProject.id, editing.id, {
+        await api.updateFlagMeta(currentProject.id, editing.id, {
           name: nameVal.trim() || keyVal.trim(),
           description: descVal.trim(),
           hash_attribute: hashAttr.trim() || 'distinct_id',
           is_kill_switch: isKillSwitch,
           variants: variantsVal,
         });
-        await apiV2.updateFlagConfigV2(currentProject.id, editing.id, envId, cfg, reasonVal.trim() || 'Edited in dashboard');
+        await api.updateFlagConfig(currentProject.id, editing.id, envId, cfg, reasonVal.trim() || 'Edited in dashboard');
       } else {
-        await apiV2.createFlagV2(currentProject.id, {
+        await api.createFlag(currentProject.id, {
           key: keyVal.trim(),
           name: nameVal.trim() || keyVal.trim(),
           description: descVal.trim(),
@@ -298,30 +298,30 @@ export function FlagsPage() {
     }
   };
 
-  const openHistory = async (f: FeatureFlagV2) => {
+  const openHistory = async (f: FeatureFlag) => {
     if (!currentProject || !envId) return;
     setHistFlag(f);
-    const res = await apiV2.listFlagRevisions(currentProject.id, f.id, envId);
+    const res = await api.listFlagRevisions(currentProject.id, f.id, envId);
     setRevisions(res.revisions || []);
   };
 
   const handleRollback = async (version: number) => {
     if (!currentProject || !envId || !histFlag) return;
-    await apiV2.rollbackFlag(currentProject.id, histFlag.id, envId, version);
+    await api.rollbackFlag(currentProject.id, histFlag.id, envId, version);
     setHistFlag(null);
     await loadData();
   };
 
-  const handleCopyFrom = async (f: FeatureFlagV2, fromEnvId: string) => {
+  const handleCopyFrom = async (f: FeatureFlag, fromEnvId: string) => {
     if (!currentProject || !envId) return;
-    await apiV2.copyFlagConfigV2(currentProject.id, f.id, fromEnvId, envId);
+    await api.copyFlagConfig(currentProject.id, f.id, fromEnvId, envId);
     await loadData();
   };
 
-  const handleDelete = async (f: FeatureFlagV2) => {
+  const handleDelete = async (f: FeatureFlag) => {
     if (!currentProject) return;
     if (!window.confirm(`Delete feature flag "${f.key}" across all environments?`)) return;
-    await apiV2.deleteFlagV2(currentProject.id, f.id);
+    await api.deleteFlag(currentProject.id, f.id);
     await loadData();
   };
 
@@ -331,7 +331,7 @@ export function FlagsPage() {
     const conds: FlagCondition[] = segCondVal.trim()
       ? [{ property: segCondProp.trim(), operator: segCondOp, value: segCondVal.trim() }]
       : [];
-    await apiV2.createSegment(currentProject.id, {
+    await api.createSegment(currentProject.id, {
       key: segKey.trim(),
       name: segName.trim() || segKey.trim(),
       conditions: conds,
@@ -355,7 +355,7 @@ export function FlagsPage() {
     } catch {
       parsed = {};
     }
-    const res = await apiV2.playground(currentProject.id, {
+    const res = await api.playground(currentProject.id, {
       environment_id: envId,
       flag_key: pgFlagKey || undefined,
       distinct_id: pgUser.trim() || 'anon',
@@ -623,7 +623,7 @@ export function FlagsPage() {
                     variant="ghost"
                     size="icon"
                     onClick={async () => {
-                      await apiV2.deleteSegment(currentProject.id, s.id);
+                      await api.deleteSegment(currentProject.id, s.id);
                       loadData();
                     }}
                   >

@@ -21,7 +21,7 @@ import (
 	_ "github.com/traction-analytics/traction/internal/store/sqlite"
 )
 
-func setupV2TestServer(t *testing.T) (*httptest.Server, *http.Cookie, map[string]any, *ingest.BatchFlusher) {
+func setupFullTestServer(t *testing.T) (*httptest.Server, *http.Cookie, map[string]any, *ingest.BatchFlusher) {
 	t.Helper()
 	cfg := &config.Config{Port: "0", Mode: "standalone", DBPath: ":memory:", ReplayDir: t.TempDir(), SelfHosted: true, AppEnv: "development", AppURL: "http://localhost:8080", RetentionDays: 180}
 	bundle, err := store.Open(cfg.Mode, cfg.DBPath, cfg.ReplayDir)
@@ -31,7 +31,7 @@ func setupV2TestServer(t *testing.T) (*httptest.Server, *http.Cookie, map[string
 	t.Cleanup(func() { _ = bundle.Close() })
 	flusher := ingest.NewBatchFlusher(bundle.Events, 100, 50*time.Millisecond)
 	t.Cleanup(func() { _ = flusher.Shutdown(context.Background()) })
-	evaluator := flags.NewEvaluator(bundle.Meta)
+	evaluator := flags.NewEvaluator(bundle.Flags)
 	meter := metering.NewMeter(bundle.Meta, true)
 	t.Cleanup(func() { _ = meter.Shutdown(context.Background()) })
 	srv := server.New(cfg, bundle, flusher, evaluator, meter, billing.NewService(cfg, bundle.Meta), nil)
@@ -68,8 +68,8 @@ func doAuthed(t *testing.T, method, url string, cookie *http.Cookie, payload any
 	return resp
 }
 
-func TestV2EndToEndFlagsSSEExperimentsSQLAndErrors(t *testing.T) {
-	ts, cookie, proj, _ := setupV2TestServer(t)
+func TestEndToEndFlagsSSEExperimentsSQLAndErrors(t *testing.T) {
+	ts, cookie, proj, _ := setupFullTestServer(t)
 	projID := proj["id"].(string)
 	pubKey := proj["public_write_key"].(string)
 	secKey := proj["secret_api_key"].(string)
@@ -86,8 +86,8 @@ func TestV2EndToEndFlagsSSEExperimentsSQLAndErrors(t *testing.T) {
 	}
 	prodEnvID := envOut.Environments[0].ID
 
-	// 2. Create multivariate flag v2.
-	resp = doAuthed(t, "POST", ts.URL+"/api/projects/"+projID+"/v2/flags", cookie, map[string]any{
+	// 2. Create a multivariate flag.
+	resp = doAuthed(t, "POST", ts.URL+"/api/projects/"+projID+"/flags", cookie, map[string]any{
 		"key":            "paas-pricing",
 		"name":           "PaaS Pricing Experiment",
 		"type":           "string",
@@ -106,7 +106,7 @@ func TestV2EndToEndFlagsSSEExperimentsSQLAndErrors(t *testing.T) {
 		},
 	})
 	var flagOut struct {
-		Flag store.FeatureFlagV2 `json:"flag"`
+		Flag store.FeatureFlag `json:"flag"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&flagOut)
 	resp.Body.Close()
@@ -169,7 +169,7 @@ func TestV2EndToEndFlagsSSEExperimentsSQLAndErrors(t *testing.T) {
 		}
 	}()
 	// Trigger update via API (kill switch off).
-	rUpd := doAuthed(t, "PUT", ts.URL+"/api/projects/"+projID+"/v2/flags/"+flagOut.Flag.ID+"/environments/"+prodEnvID, cookie, map[string]any{
+	rUpd := doAuthed(t, "PUT", ts.URL+"/api/projects/"+projID+"/flags/"+flagOut.Flag.ID+"/environments/"+prodEnvID, cookie, map[string]any{
 		"reason": "emergency kill switch",
 		"config": map[string]any{"enabled": false, "default_variant_key": "control", "off_variant_key": "control", "rollout_bps": 10000},
 	})
@@ -184,14 +184,14 @@ func TestV2EndToEndFlagsSSEExperimentsSQLAndErrors(t *testing.T) {
 	}
 
 	// Rollback to v1.
-	rRb := doAuthed(t, "POST", ts.URL+"/api/projects/"+projID+"/v2/flags/"+flagOut.Flag.ID+"/environments/"+prodEnvID+"/rollback", cookie, map[string]any{"version": 1})
+	rRb := doAuthed(t, "POST", ts.URL+"/api/projects/"+projID+"/flags/"+flagOut.Flag.ID+"/environments/"+prodEnvID+"/rollback", cookie, map[string]any{"version": 1})
 	rRb.Body.Close()
 	if rRb.StatusCode != http.StatusOK {
 		t.Fatalf("rollback failed: %d", rRb.StatusCode)
 	}
 
 	// 5. Playground returns trace.
-	rPlay := doAuthed(t, "POST", ts.URL+"/api/projects/"+projID+"/v2/flags/playground", cookie, map[string]any{
+	rPlay := doAuthed(t, "POST", ts.URL+"/api/projects/"+projID+"/flags/playground", cookie, map[string]any{
 		"environment_id": prodEnvID,
 		"flag_key":       "paas-pricing",
 		"distinct_id":    "user_42",
@@ -219,7 +219,7 @@ func TestV2EndToEndFlagsSSEExperimentsSQLAndErrors(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 
 	// Funnel v2 must unify anon_99 -> usr_99!
-	rFun := doAuthed(t, "POST", ts.URL+"/api/projects/"+projID+"/analytics/funnel/v2", cookie, map[string]any{
+	rFun := doAuthed(t, "POST", ts.URL+"/api/projects/"+projID+"/analytics/funnel", cookie, map[string]any{
 		"steps": []string{"signup_started", "paid"},
 		"range": "7d",
 	})

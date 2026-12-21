@@ -3,17 +3,18 @@ package ingest
 import (
 	"compress/gzip"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/traction-analytics/traction/internal/auth"
 	"github.com/traction-analytics/traction/internal/flags"
 	"github.com/traction-analytics/traction/internal/metering"
 	"github.com/traction-analytics/traction/internal/store"
+	"github.com/traction-analytics/traction/internal/webhooks"
 )
 
 const (
@@ -22,22 +23,41 @@ const (
 	MaxFlagsBodyBytes  = 64 << 10
 )
 
+// Handler serves the public endpoints SDKs call: events, replays, flags,
+// errors and surveys.
 type Handler struct {
 	meta      store.MetadataStore
 	replays   store.ReplayStore
+	identity  store.IdentityStore
+	flagStore store.FlagStore
+	obs       store.ObservabilityStore
 	flusher   *BatchFlusher
 	evaluator *flags.Evaluator
 	meter     *metering.Meter
-	v2        *v2Deps
+	hub       *flags.StreamHub
+	webhooks  *webhooks.Dispatcher
+
+	keyCacheMu  sync.RWMutex
+	keyCache    map[string]*store.APIKeyContext
+	settingsMu  sync.RWMutex
+	settingsMap map[string]*store.ProjectSettings
+	groupIdx    sync.Map // projectID + "\x00" + group type -> events column index
 }
 
-func NewHandler(meta store.MetadataStore, replays store.ReplayStore, flusher *BatchFlusher, evaluator *flags.Evaluator, meter *metering.Meter) *Handler {
+func NewHandler(bundle *store.Bundle, flusher *BatchFlusher, evaluator *flags.Evaluator, meter *metering.Meter, hub *flags.StreamHub, wh *webhooks.Dispatcher) *Handler {
 	return &Handler{
-		meta:      meta,
-		replays:   replays,
-		flusher:   flusher,
-		evaluator: evaluator,
-		meter:     meter,
+		meta:        bundle.Meta,
+		replays:     bundle.Replays,
+		identity:    bundle.Identity,
+		flagStore:   bundle.Flags,
+		obs:         bundle.Observability,
+		flusher:     flusher,
+		evaluator:   evaluator,
+		meter:       meter,
+		hub:         hub,
+		webhooks:    wh,
+		keyCache:    map[string]*store.APIKeyContext{},
+		settingsMap: map[string]*store.ProjectSettings{},
 	}
 }
 
@@ -59,6 +79,12 @@ type rawEventPayload struct {
 	UTMCampaign string         `json:"utm_campaign"`
 	Properties  map[string]any `json:"properties"`
 	Timestamp   string         `json:"timestamp"`
+
+	// Set when the event was sent on someone's behalf (a server): their
+	// user agent, and their country ("" when unknown) instead of the
+	// sender's.
+	UserAgent string  `json:"-"`
+	Country   *string `json:"-"`
 }
 
 func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
@@ -84,14 +110,20 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pubKey := extractPublicKey(r, payload.APIKey)
+	h.acceptBatch(w, r, payload.APIKey, payload.Events)
+}
+
+// acceptBatch checks the key, origin, filters and quota, then queues the
+// events. Both the Traction and the PostHog formats end here.
+func (h *Handler) acceptBatch(w http.ResponseWriter, r *http.Request, apiKey string, events []rawEventPayload) {
+	pubKey := extractPublicKey(r, apiKey)
 	if pubKey == "" {
 		writePermissiveCORS(w, r, "")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "missing public_write_key"})
 		return
 	}
 
-	akc, err := h.resolveKey(r, payload.APIKey)
+	akc, err := h.resolveKey(r, apiKey)
 	if err != nil {
 		writePermissiveCORS(w, r, "")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid public_write_key"})
@@ -118,11 +150,11 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(payload.Events) == 0 {
+	if len(events) == 0 {
 		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": 0})
 		return
 	}
-	if len(payload.Events) > 1000 {
+	if len(events) > 1000 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "maximum 1000 events per batch"})
 		return
 	}
@@ -133,7 +165,7 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowed, cur, limit, err := h.meter.CheckAndRecordEvents(r.Context(), org, int64(len(payload.Events)))
+	allowed, cur, limit, err := h.meter.CheckAndRecordEvents(r.Context(), org, int64(len(events)))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "usage metering failed"})
 		return
@@ -149,12 +181,12 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UTC()
-	uaInfo := ParseUserAgent(ua)
-	country := extractCountry(r)
+	requestUA := ParseUserAgent(ua)
+	requestCountry := extractCountry(r)
 	cookielessID := CookielessDistinctID(proj.ID, ip, ua, now)
 
-	batch := make([]store.Event, 0, len(payload.Events))
-	for _, raw := range payload.Events {
+	batch := make([]store.Event, 0, len(events))
+	for _, raw := range events {
 		name := strings.TrimSpace(raw.EventName)
 		if name == "" {
 			name = strings.TrimSpace(raw.EventName2)
@@ -206,6 +238,14 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 
 		referrer := normalizeReferrer(raw.Referrer, raw.URL)
 
+		uaInfo, country := requestUA, requestCountry
+		if raw.UserAgent != "" {
+			uaInfo = ParseUserAgent(raw.UserAgent)
+		}
+		if raw.Country != nil {
+			country = *raw.Country
+		}
+
 		propsJSON := "{}"
 		if len(raw.Properties) > 0 {
 			if b, err := json.Marshal(raw.Properties); err == nil {
@@ -231,6 +271,7 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 			Country:        country,
 			PropertiesJSON: propsJSON,
 			Timestamp:      ts,
+			Groups:         h.eventGroups(r, proj.ID, name, raw.Properties),
 		})
 	}
 
@@ -239,128 +280,6 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":   "queued",
 		"accepted": accepted,
-	})
-}
-
-type flagsRequest struct {
-	APIKey         string                    `json:"api_key"`
-	PublicWriteKey string                    `json:"public_write_key"`
-	DistinctID     string                    `json:"distinct_id"`
-	Properties     map[string]any            `json:"properties"`
-	Groups         map[string]map[string]any `json:"groups"`
-}
-
-func (h *Handler) HandleFlags(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodOptions {
-		writePermissiveCORS(w, r, "")
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, MaxFlagsBodyBytes)
-	var req flagsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writePermissiveCORS(w, r, "")
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON payload"})
-		return
-	}
-
-	key := req.PublicWriteKey
-	if key == "" {
-		key = req.APIKey
-	}
-	pubKey := extractPublicKey(r, key)
-	if pubKey == "" {
-		writePermissiveCORS(w, r, "")
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "missing public_write_key"})
-		return
-	}
-
-	akc, err := h.resolveKey(r, key)
-	if err != nil {
-		writePermissiveCORS(w, r, "")
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid public_write_key"})
-		return
-	}
-	proj := akc.Project
-
-	if !checkAndWriteCORS(w, r, proj.AllowedDomains) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "origin not in project allowed_domains"})
-		return
-	}
-
-	distinctID := strings.TrimSpace(req.DistinctID)
-	if distinctID == "" {
-		distinctID = CookielessDistinctID(proj.ID, auth.ClientIP(r), r.UserAgent(), time.Now().UTC())
-	}
-
-	// Merge legacy v1 boolean map with rich v2 evaluation details (zero raw rules leaked to browser!).
-	boolFlags, err := h.evaluator.EvaluateAll(r.Context(), proj.ID, distinctID, req.Properties)
-	if err != nil {
-		boolFlags = map[string]bool{}
-	}
-	flagDetails := map[string]any{}
-	if h.v2 != nil && h.v2.flagsV2 != nil && akc.Environment != nil {
-		if bundle, bErr := h.evaluator.LoadEnvBundle(r.Context(), h.v2.flagsV2, akc.Environment.ID); bErr == nil {
-			props := map[string]any{}
-			if h.v2.identity != nil {
-				if p, pErr := h.v2.identity.GetPersonByDistinctID(r.Context(), proj.ID, distinctID); pErr == nil {
-					for k, v := range p.Properties {
-						props[k] = v
-					}
-				}
-			}
-			for k, v := range req.Properties {
-				props[k] = v
-			}
-			cohortIDs := map[string]bool{}
-			if h.v2.identity != nil {
-				for cid, coh := range bundle.Cohorts {
-					if members, cErr := h.v2.identity.EvaluateCohortMembers(r.Context(), proj.ID, coh.Definition); cErr == nil && members[distinctID] {
-						cohortIDs[cid] = true
-					}
-				}
-			}
-			resV2 := flags.EvaluateAllV2(bundle, flags.EvalContext{
-				DistinctID: distinctID,
-				Properties: props,
-				Groups:     req.Groups,
-				CohortIDs:  cohortIDs,
-			}, false)
-			for k, rv := range resV2 {
-				boolFlags[k] = rv.Enabled
-				flagDetails[k] = map[string]any{
-					"enabled": rv.Enabled,
-					"variant": rv.Variant,
-					"value":   rv.Value,
-					"payload": rv.Payload,
-					"version": rv.Version,
-					"type":    rv.FlagType,
-				}
-			}
-		}
-	}
-
-	ps := h.getSettings(r, proj.ID)
-	var sdkConfig map[string]any
-	if ps != nil {
-		sdkConfig = map[string]any{
-			"persistence_mode":    ps.PersistenceMode,
-			"autocapture":         ps.Autocapture,
-			"replay_sample_rate":  ps.ReplaySampleRate,
-			"replay_errors_only":  ps.ReplayErrorsOnly,
-			"mask_text_selectors": ps.MaskTextSelectors,
-			"block_selectors":     ps.BlockSelectors,
-			"capture_console":     ps.CaptureConsole,
-			"capture_network":     ps.CaptureNetwork,
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"flags":          boolFlags,
-		"flag_details":   flagDetails,
-		"replay_enabled": proj.ReplayEnabled,
-		"sdk_config":     sdkConfig,
 	})
 }
 
@@ -626,5 +545,3 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
 }
-
-var _ = errors.Is

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Clock, PlaySquare, RefreshCw, User } from 'lucide-react';
 import { api, type ReplayItem } from '@/lib/api';
-import { apiV2 } from '@/lib/api_v2';
 import { useApp } from '@/context/AppContext';
 import { formatDurationMs, formatRelativeTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -42,7 +41,7 @@ export function ReplaysPage() {
     try {
       const [res, tl] = await Promise.all([
         api.getReplay(currentProject.id, item.id),
-        apiV2.replayTimeline(currentProject.id, item.id).catch(() => ({ timeline: [] })),
+        api.replayTimeline(currentProject.id, item.id).catch(() => ({ timeline: [] })),
       ]);
       setReplayEvents(res.events || []);
       setTimeline(tl.timeline || []);

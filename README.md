@@ -165,3 +165,21 @@ traction.capture({
 const enabled = await traction.isFeatureEnabled('new-billing', 'usr_1234');
 await traction.shutdown();
 ```
+
+---
+
+## Using PostHog SDKs
+
+Traction accepts what PostHog SDKs send, so an app already instrumented with `posthog-js`, `posthog-node` or another PostHog SDK only changes its host and key:
+
+```ts
+import { PostHog } from 'posthog-node';
+
+const posthog = new PostHog(process.env.TRACTION_PUBLIC_KEY!, {
+  host: 'https://analytics.yourdomain.com',
+});
+```
+
+- Events: `POST /batch/`, `/capture/`, `/e/` and `/i/v0/e/`, plain, gzip or base64.
+- Flags: `POST /decide/` and `/flags/`, answered from Traction's flags.
+- `$groups`, `$groupidentify`, `$set`, `$set_once` and `$process_person_profile` work as in PostHog, so trends and funnels can count workspaces (or any group type, up to 5 per project).

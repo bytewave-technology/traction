@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -248,6 +246,27 @@ func (s *SQLiteStore) DeleteDashboard(ctx context.Context, projectID, dashID str
 	return nil
 }
 
+func (s *SQLiteStore) GetInsight(ctx context.Context, projectID, insightID string) (*store.Insight, error) {
+	var ins store.Insight
+	var cfgRaw string
+	var creMs, updMs int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, dashboard_id, name, description, kind, query_config_json, col_span, sort_order, created_at, updated_at
+		 FROM insights WHERE project_id = ? AND id = ?`,
+		projectID, insightID,
+	).Scan(&ins.ID, &ins.ProjectID, &ins.DashboardID, &ins.Name, &ins.Description, &ins.Kind, &cfgRaw, &ins.ColSpan, &ins.SortOrder, &creMs, &updMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	ins.QueryConfig = unmarshalMap(cfgRaw)
+	ins.CreatedAt = time.UnixMilli(creMs).UTC()
+	ins.UpdatedAt = time.UnixMilli(updMs).UTC()
+	return &ins, nil
+}
+
 func (s *SQLiteStore) ListInsights(ctx context.Context, projectID, dashID string) ([]store.Insight, error) {
 	query := `SELECT id, project_id, dashboard_id, name, description, kind, query_config_json, col_span, sort_order, created_at, updated_at
 	          FROM insights WHERE project_id = ?`
@@ -319,113 +338,146 @@ func (s *SQLiteStore) DeleteInsight(ctx context.Context, projectID, insightID st
 	return nil
 }
 
-// --- Funnels v2 (Person-unified, conversion window, order mode, breakdowns, drop-off sessions) ---
+// --- Funnels (Person-unified, conversion window, order mode, breakdowns, drop-off sessions) ---
 
-func (s *SQLiteStore) QueryFunnelV2(ctx context.Context, q store.FunnelQueryV2) (*store.FunnelBreakdownReport, error) {
+// actorQuery starts an events query with its filters, and gives the
+// expression of who an event counts for: the person, or the event's group of
+// groupType. The expression is "" when no event has had a group of that type.
+func (s *SQLiteStore) actorQuery(ctx context.Context, projectID, groupType string, filters []store.PropertyFilter,
+	cohortID string, filterTestAccounts bool) (*eventQuery, string, error) {
+
+	eq, err := s.newEventQuery(ctx, projectID)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := eq.addFilters(filters); err != nil {
+		return nil, "", err
+	}
+	if cohortID != "" {
+		if err := eq.addFilter(store.PropertyFilter{Source: "cohort", Operator: "in", Value: cohortID}); err != nil {
+			return nil, "", err
+		}
+	}
+	if filterTestAccounts {
+		testFilters, _, err := s.querySettings(ctx, projectID, true)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := eq.addFilters(testFilters); err != nil {
+			return nil, "", err
+		}
+	}
+	if strings.TrimSpace(groupType) == "" {
+		return eq, eq.personID(), nil
+	}
+	col := eq.groupColumn(groupType)
+	if col == "" {
+		return eq, "", nil
+	}
+	eq.where = append(eq.where, sqlExpr{sql: col + " <> ''"})
+	return eq, col, nil
+}
+
+func emptyFunnel(steps []string) *store.FunnelReport {
+	res := make([]store.FunnelStepResult, len(steps))
+	for i, st := range steps {
+		res[i] = store.FunnelStepResult{StepIndex: i, EventName: st}
+	}
+	return &store.FunnelReport{Steps: res}
+}
+
+func (s *SQLiteStore) QueryFunnel(ctx context.Context, q store.FunnelQuery) (*store.FunnelBreakdownReport, error) {
 	if len(q.Steps) == 0 {
 		return &store.FunnelBreakdownReport{Overall: &store.FunnelReport{Steps: []store.FunnelStepResult{}}}, nil
 	}
-	personMap := s.buildPersonMap(ctx, q.ProjectID)
-	var cohortMembers map[string]bool
-	if q.CohortID != "" {
-		if coh, err := s.GetCohort(ctx, q.ProjectID, q.CohortID); err == nil {
-			cohortMembers, _ = s.EvaluateCohortMembers(ctx, q.ProjectID, coh.Definition)
-		}
-	}
-
-	placeholders := make([]string, len(q.Steps))
-	args := []any{q.ProjectID, q.Start.UTC().UnixMilli(), q.End.UTC().UnixMilli()}
-	for i, st := range q.Steps {
-		placeholders[i] = "?"
-		args = append(args, st)
-	}
-
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT distinct_id, session_id, event_name, timestamp, device_type, country, utm_source, properties_json
-		 FROM events
-		 WHERE project_id = ? AND timestamp >= ? AND timestamp <= ?
-		   AND event_name IN (`+strings.Join(placeholders, ",")+`)
-		 ORDER BY timestamp ASC`,
-		args...,
-	)
+	eq, actor, err := s.actorQuery(ctx, q.ProjectID, q.GroupType, q.Filters, q.CohortID, q.FilterTestAccounts)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	if actor == "" {
+		return &store.FunnelBreakdownReport{Overall: emptyFunnel(q.Steps)}, nil
+	}
+	flagBreakdown := strings.HasPrefix(q.Breakdown, "flag:")
+	bdExpr := sqlExpr{sql: "''"}
+	if q.Breakdown != "" && !flagBreakdown {
+		_, pathRules, err := s.querySettings(ctx, q.ProjectID, false)
+		if err != nil {
+			return nil, err
+		}
+		if bdExpr, err = eq.breakdown(q.Breakdown, pathRules); err != nil {
+			return nil, err
+		}
+	}
+
+	stepArgs := []any{q.ProjectID, q.Start.UTC().UnixMilli(), q.End.UTC().UnixMilli()}
+	for _, st := range q.Steps {
+		stepArgs = append(stepArgs, st)
+	}
+	query, args := eq.sql(
+		[]sqlExpr{{sql: actor}, {sql: "e.session_id"}, {sql: "e.event_name"}, {sql: "e.timestamp"}, bdExpr},
+		sqlExpr{
+			sql:  "e.project_id = ? AND e.timestamp >= ? AND e.timestamp <= ? AND e.event_name IN (" + strings.TrimSuffix(strings.Repeat("?,", len(q.Steps)), ",") + ")",
+			args: stepArgs,
+		},
+		nil, "ORDER BY e.timestamp ASC",
+	)
 
 	type evRow struct {
 		name      string
 		ts        int64
 		sessionID string
-		bd        string
 	}
 	byPerson := map[string][]evRow{}
 	personBD := map[string]string{}
 
-	// If breakdown is flag:<key>, resolve each person's variant from $feature_flag_called.
-	flagVariants := map[string]string{}
-	if strings.HasPrefix(q.Breakdown, "flag:") {
+	// A flag breakdown splits by the variant each actor was given.
+	if flagBreakdown {
 		fk := strings.TrimPrefix(q.Breakdown, "flag:")
-		fRows, err := s.db.QueryContext(ctx,
-			`SELECT distinct_id, json_extract(properties_json, '$.$feature_flag_response')
-			 FROM events WHERE project_id = ? AND event_name = '$feature_flag_called' AND timestamp >= ? AND timestamp <= ?
-			   AND json_extract(properties_json, '$.$feature_flag') = ?`,
-			q.ProjectID, q.Start.UTC().UnixMilli(), q.End.UTC().UnixMilli(), fk,
-		)
-		if err == nil {
-			for fRows.Next() {
-				var did string
-				var resp sql.NullString
-				if err := fRows.Scan(&did, &resp); err == nil && resp.Valid {
-					flagVariants[resolvePersonID(personMap, did)] = resp.String
-				}
-			}
-			fRows.Close()
-		}
-	}
-
-	for rows.Next() {
-		var did, sid, name, device, country, utm, propsRaw string
-		var ts int64
-		if err := rows.Scan(&did, &sid, &name, &ts, &device, &country, &utm, &propsRaw); err != nil {
+		fq, fActor, err := s.actorQuery(ctx, q.ProjectID, q.GroupType, nil, "", false)
+		if err != nil {
 			return nil, err
 		}
-		pid := resolvePersonID(personMap, did)
-		if cohortMembers != nil && !cohortMembers[pid] && !cohortMembers[did] {
-			continue
+		fSQL, fArgs := fq.sql(
+			[]sqlExpr{{sql: fActor}, {sql: "json_extract(e.properties_json, '$.$feature_flag_response')"}},
+			sqlExpr{
+				sql:  "e.project_id = ? AND e.event_name = '$feature_flag_called' AND e.timestamp >= ? AND e.timestamp <= ? AND json_extract(e.properties_json, '$.$feature_flag') = ?",
+				args: []any{q.ProjectID, q.Start.UTC().UnixMilli(), q.End.UTC().UnixMilli(), fk},
+			},
+			nil, "ORDER BY e.timestamp ASC",
+		)
+		fRows, err := s.db.QueryContext(ctx, fSQL, fArgs...)
+		if err != nil {
+			return nil, err
 		}
-		if len(q.Filters) > 0 {
-			props := unmarshalMap(propsRaw)
-			props["device_type"] = device
-			props["country"] = country
-			props["utm_source"] = utm
-			if !matchFilters(props, q.Filters) {
-				continue
+		for fRows.Next() {
+			var who string
+			var resp *string
+			if err := fRows.Scan(&who, &resp); err == nil && resp != nil {
+				if _, ok := personBD[who]; !ok {
+					personBD[who] = *resp
+				}
 			}
 		}
-		bd := ""
-		switch {
-		case q.Breakdown == "device_type":
-			bd = device
-		case q.Breakdown == "country":
-			bd = country
-		case q.Breakdown == "utm_source":
-			bd = utm
-		case strings.HasPrefix(q.Breakdown, "prop:"):
-			pk := strings.TrimPrefix(q.Breakdown, "prop:")
-			p := unmarshalMap(propsRaw)
-			if v, ok := p[pk]; ok && v != nil {
-				bd = fmt.Sprint(v)
-			}
-		case strings.HasPrefix(q.Breakdown, "flag:"):
-			bd = flagVariants[pid]
+		fRows.Close()
+	}
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid, sid, name, bd string
+		var ts int64
+		if err := rows.Scan(&pid, &sid, &name, &ts, &bd); err != nil {
+			return nil, err
 		}
-		if bd != "" {
+		if !flagBreakdown && bd != "" && bd != "(none)" {
 			if _, exists := personBD[pid]; !exists {
 				personBD[pid] = bd
 			}
 		}
-		byPerson[pid] = append(byPerson[pid], evRow{name: name, ts: ts, sessionID: sid, bd: bd})
+		byPerson[pid] = append(byPerson[pid], evRow{name: name, ts: ts, sessionID: sid})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -552,9 +604,9 @@ func (s *SQLiteStore) QueryFunnelV2(ctx context.Context, q store.FunnelQueryV2) 
 	return report, nil
 }
 
-// --- Retention v2 (day / week / month + custom start/return events) ---
+// --- Retention (day / week / month + custom start/return events) ---
 
-func (s *SQLiteStore) QueryRetentionV2(ctx context.Context, q store.RetentionQueryV2) (*store.RetentionReport, error) {
+func (s *SQLiteStore) QueryRetention(ctx context.Context, q store.RetentionQuery) (*store.RetentionReport, error) {
 	gran := strings.ToLower(q.Granularity)
 	if gran != "day" && gran != "month" {
 		gran = "week"
@@ -564,21 +616,22 @@ func (s *SQLiteStore) QueryRetentionV2(ctx context.Context, q store.RetentionQue
 		periods = 8
 	}
 
-	personMap := s.buildPersonMap(ctx, q.ProjectID)
-	var cohortMembers map[string]bool
-	if q.CohortID != "" {
-		if coh, err := s.GetCohort(ctx, q.ProjectID, q.CohortID); err == nil {
-			cohortMembers, _ = s.EvaluateCohortMembers(ctx, q.ProjectID, coh.Definition)
-		}
+	eq, actor, err := s.actorQuery(ctx, q.ProjectID, q.GroupType, q.Filters, q.CohortID, q.FilterTestAccounts)
+	if err != nil {
+		return nil, err
 	}
-
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT distinct_id, event_name, timestamp, device_type, country, utm_source, properties_json
-		 FROM events
-		 WHERE project_id = ? AND timestamp >= ? AND timestamp <= ?
-		 ORDER BY timestamp ASC`,
-		q.ProjectID, q.Start.UTC().UnixMilli(), q.End.UTC().UnixMilli(),
+	if actor == "" {
+		return &store.RetentionReport{Weeks: periods, Cohorts: []store.RetentionCohort{}}, nil
+	}
+	query, args := eq.sql(
+		[]sqlExpr{{sql: actor}, {sql: "e.event_name"}, {sql: "e.timestamp"}},
+		sqlExpr{
+			sql:  "e.project_id = ? AND e.timestamp >= ? AND e.timestamp <= ?",
+			args: []any{q.ProjectID, q.Start.UTC().UnixMilli(), q.End.UTC().UnixMilli()},
+		},
+		nil, "ORDER BY e.timestamp ASC",
 	)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -610,23 +663,10 @@ func (s *SQLiteStore) QueryRetentionV2(ctx context.Context, q store.RetentionQue
 	activeBuckets := map[string]map[time.Time]bool{}
 
 	for rows.Next() {
-		var did, name, device, country, utm, propsRaw string
+		var pid, name string
 		var tsMs int64
-		if err := rows.Scan(&did, &name, &tsMs, &device, &country, &utm, &propsRaw); err != nil {
+		if err := rows.Scan(&pid, &name, &tsMs); err != nil {
 			return nil, err
-		}
-		pid := resolvePersonID(personMap, did)
-		if cohortMembers != nil && !cohortMembers[pid] && !cohortMembers[did] {
-			continue
-		}
-		if len(q.Filters) > 0 {
-			props := unmarshalMap(propsRaw)
-			props["device_type"] = device
-			props["country"] = country
-			props["utm_source"] = utm
-			if !matchFilters(props, q.Filters) {
-				continue
-			}
 		}
 		b := bucketOf(time.UnixMilli(tsMs))
 		if q.StartEvent == "" || name == q.StartEvent {
@@ -690,180 +730,6 @@ func (s *SQLiteStore) QueryRetentionV2(ctx context.Context, q store.RetentionQue
 	return &store.RetentionReport{Weeks: periods, Cohorts: cohorts}, nil
 }
 
-// --- Trends ---
-
-func (s *SQLiteStore) QueryTrends(ctx context.Context, q store.TrendsQuery) (*store.TrendsReport, error) {
-	if len(q.Series) == 0 {
-		q.Series = []string{"$pageview"}
-	}
-	interval := strings.ToLower(q.Interval)
-	if interval != "hour" && interval != "week" {
-		interval = "day"
-	}
-	agg := strings.ToLower(q.Aggregation)
-	if agg != "unique_users" && agg != "sum" && agg != "avg" {
-		agg = "total"
-	}
-	personMap := s.buildPersonMap(ctx, q.ProjectID)
-
-	bucketFn := func(t time.Time) string {
-		t = t.UTC()
-		switch interval {
-		case "hour":
-			return t.Format("01-02 15:00")
-		case "week":
-			return startOfISOWeek(t).Format("2006-01-02")
-		default:
-			return t.Format("2006-01-02")
-		}
-	}
-
-	// Build complete sorted bucket axis.
-	bucketSet := map[string]bool{}
-	buckets := make([]string, 0)
-	cur := q.Start.UTC()
-	end := q.End.UTC()
-	for !cur.After(end) && len(buckets) < 200 {
-		lbl := bucketFn(cur)
-		if !bucketSet[lbl] {
-			bucketSet[lbl] = true
-			buckets = append(buckets, lbl)
-		}
-		switch interval {
-		case "hour":
-			cur = cur.Add(time.Hour)
-		case "week":
-			cur = cur.AddDate(0, 0, 7)
-		default:
-			cur = cur.AddDate(0, 0, 1)
-		}
-	}
-
-	placeholders := make([]string, len(q.Series))
-	args := []any{q.ProjectID, q.Start.UTC().UnixMilli(), q.End.UTC().UnixMilli()}
-	for i, sName := range q.Series {
-		placeholders[i] = "?"
-		args = append(args, sName)
-	}
-
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT event_name, distinct_id, timestamp, device_type, country, utm_source, properties_json
-		 FROM events
-		 WHERE project_id = ? AND timestamp >= ? AND timestamp <= ?
-		   AND event_name IN (`+strings.Join(placeholders, ",")+`)`,
-		args...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	type acc struct {
-		sum   float64
-		count int64
-		users map[string]bool
-	}
-	seriesData := map[string]map[string]*acc{}
-	seriesNames := map[string]bool{}
-
-	for rows.Next() {
-		var name, did, device, country, utm, propsRaw string
-		var tsMs int64
-		if err := rows.Scan(&name, &did, &tsMs, &device, &country, &utm, &propsRaw); err != nil {
-			continue
-		}
-		props := unmarshalMap(propsRaw)
-		if len(q.Filters) > 0 {
-			props["device_type"] = device
-			props["country"] = country
-			props["utm_source"] = utm
-			if !matchFilters(props, q.Filters) {
-				continue
-			}
-		}
-		sKey := name
-		if q.Breakdown != "" {
-			bd := "(none)"
-			switch q.Breakdown {
-			case "device_type":
-				if device != "" {
-					bd = device
-				}
-			case "country":
-				if country != "" {
-					bd = country
-				}
-			case "utm_source":
-				if utm != "" {
-					bd = utm
-				}
-			default:
-				pk := strings.TrimPrefix(q.Breakdown, "prop:")
-				if v, ok := props[pk]; ok && v != nil && fmt.Sprint(v) != "" {
-					bd = fmt.Sprint(v)
-				}
-			}
-			sKey = name + " (" + bd + ")"
-		}
-		seriesNames[sKey] = true
-		b := bucketFn(time.UnixMilli(tsMs))
-		if seriesData[sKey] == nil {
-			seriesData[sKey] = map[string]*acc{}
-		}
-		a := seriesData[sKey][b]
-		if a == nil {
-			a = &acc{users: map[string]bool{}}
-			seriesData[sKey][b] = a
-		}
-		a.count++
-		a.users[resolvePersonID(personMap, did)] = true
-		if q.Property != "" && (agg == "sum" || agg == "avg") {
-			if fv, err := toFloat(props[q.Property]); err == nil {
-				a.sum += fv
-			}
-		} else {
-			a.sum += 1
-		}
-	}
-
-	sortedNames := make([]string, 0, len(seriesNames))
-	for k := range seriesNames {
-		sortedNames = append(sortedNames, k)
-	}
-	sort.Strings(sortedNames)
-	if len(sortedNames) == 0 {
-		sortedNames = q.Series
-	}
-
-	resSeries := make([]store.TrendSeriesResult, 0, len(sortedNames))
-	for _, sName := range sortedNames {
-		pts := map[string]float64{}
-		total := 0.0
-		for _, b := range buckets {
-			a := seriesData[sName][b]
-			v := 0.0
-			if a != nil {
-				switch agg {
-				case "unique_users":
-					v = float64(len(a.users))
-				case "sum":
-					v = math.Round(a.sum*100) / 100
-				case "avg":
-					if a.count > 0 {
-						v = math.Round((a.sum/float64(a.count))*100) / 100
-					}
-				default:
-					v = float64(a.count)
-				}
-			}
-			pts[b] = v
-			total += v
-		}
-		resSeries = append(resSeries, store.TrendSeriesResult{Name: sName, Points: pts, Total: math.Round(total*100) / 100})
-	}
-	return &store.TrendsReport{Buckets: buckets, Series: resSeries}, nil
-}
-
 // --- Paths (Navigation / Event Flow) ---
 
 func (s *SQLiteStore) QueryPaths(ctx context.Context, projectID, mode string, start, end time.Time, maxSteps int) (*store.PathsReport, error) {
@@ -873,7 +739,11 @@ func (s *SQLiteStore) QueryPaths(ctx context.Context, projectID, mode string, st
 	if maxSteps <= 1 || maxSteps > 6 {
 		maxSteps = 4
 	}
-	query := `SELECT session_id, distinct_id, pathname, event_name, timestamp
+	_, pathRules, err := s.querySettings(ctx, projectID, false)
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT session_id, distinct_id, clean_path(pathname, ?), event_name, timestamp
 	          FROM events WHERE project_id = ? AND timestamp >= ? AND timestamp <= ?`
 	if mode == "pages" {
 		query += ` AND event_name = '$pageview'`
@@ -882,7 +752,7 @@ func (s *SQLiteStore) QueryPaths(ctx context.Context, projectID, mode string, st
 	}
 	query += ` ORDER BY session_id ASC, timestamp ASC`
 
-	rows, err := s.db.QueryContext(ctx, query, projectID, start.UTC().UnixMilli(), end.UTC().UnixMilli())
+	rows, err := s.db.QueryContext(ctx, query, pathRules, projectID, start.UTC().UnixMilli(), end.UTC().UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -1010,120 +880,4 @@ func (s *SQLiteStore) QueryStickiness(ctx context.Context, projectID, eventName 
 		MaxDays:    maxDays,
 		Buckets:    buckets,
 	}, nil
-}
-
-// --- Read-Only SQL Explorer (HogQL-lite on SQLite) ---
-
-var (
-	sqlForbiddenRe = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|LOAD_EXTENSION|GRANT|REVOKE)\b`)
-	sqlSysTablesRe = regexp.MustCompile(`(?i)\b(users|sessions|organizations|organization_members|projects|environments|webhooks|managed_proxies|schema_migrations|source_maps|main\.)\b`)
-)
-
-func (s *SQLiteStore) ExecuteReadOnlySQL(ctx context.Context, projectID, query string, maxRows int) (*store.SQLQueryResult, error) {
-	started := time.Now()
-	q := strings.TrimSpace(query)
-	q = strings.TrimRight(q, "; \t\r\n")
-	if q == "" {
-		return nil, fmt.Errorf("query is empty")
-	}
-	if strings.Contains(q, ";") {
-		return nil, fmt.Errorf("only a single SELECT statement is allowed")
-	}
-	upper := strings.ToUpper(q)
-	if !strings.HasPrefix(upper, "SELECT") && !strings.HasPrefix(upper, "WITH") {
-		return nil, fmt.Errorf("only read-only SELECT queries are allowed")
-	}
-	if sqlForbiddenRe.MatchString(q) {
-		return nil, fmt.Errorf("query contains disallowed SQL keyword")
-	}
-	if sqlSysTablesRe.MatchString(q) {
-		return nil, fmt.Errorf("query references restricted system table")
-	}
-	if maxRows <= 0 || maxRows > 1000 {
-		maxRows = 500
-	}
-
-	// Scope every user-queryable table to the current project_id using CTE shadowing.
-	safePID := strings.ReplaceAll(projectID, "'", "''")
-	scopedCTE := fmt.Sprintf(
-		`events AS (SELECT id, event_name, distinct_id, session_id, url, pathname, referrer, utm_source, utm_medium, utm_campaign, device_type, browser, os, country, properties_json, timestamp FROM main.events WHERE project_id = '%s'),
-		 persons AS (SELECT id, properties_json, first_seen_at, last_seen_at FROM main.persons WHERE project_id = '%s'),
-		 groups AS (SELECT group_type, group_key, properties_json, updated_at FROM main.groups WHERE project_id = '%s'),
-		 replays AS (SELECT id, session_id, distinct_id, started_at, ended_at, duration_ms, events_count, has_errors FROM main.replays WHERE project_id = '%s'),
-		 error_issues AS (SELECT id, fingerprint, type, title, culprit, status, release, first_seen_at, last_seen_at, occurrences FROM main.error_issues WHERE project_id = '%s'),
-		 error_events AS (SELECT id, issue_id, message, distinct_id, session_id, url, browser, os, release, active_flags_json, timestamp FROM main.error_events WHERE project_id = '%s')`,
-		safePID, safePID, safePID, safePID, safePID, safePID,
-	)
-
-	var finalSQL string
-	if strings.HasPrefix(upper, "WITH") {
-		rest := strings.TrimSpace(q[4:])
-		finalSQL = "WITH " + scopedCTE + ", " + rest
-	} else {
-		finalSQL = "WITH " + scopedCTE + " " + q
-	}
-
-	qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	db := s.roDB
-	if db == nil {
-		db = s.db
-	}
-	rows, err := db.QueryContext(qCtx, finalSQL)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	cols, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-
-	outRows := make([][]any, 0)
-	truncated := false
-	for rows.Next() {
-		if len(outRows) >= maxRows {
-			truncated = true
-			break
-		}
-		raw := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range raw {
-			ptrs[i] = &raw[i]
-		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return nil, err
-		}
-		converted := make([]any, len(cols))
-		for i, v := range raw {
-			if b, ok := v.([]byte); ok {
-				converted[i] = string(b)
-			} else {
-				converted[i] = v
-			}
-		}
-		outRows = append(outRows, converted)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return &store.SQLQueryResult{
-		Columns:    cols,
-		Rows:       outRows,
-		RowCount:   len(outRows),
-		Truncated:  truncated,
-		DurationMs: time.Since(started).Milliseconds(),
-	}, nil
-}
-
-func matchFilters(props map[string]any, filters []store.PropertyFilter) bool {
-	for _, f := range filters {
-		if !matchSimpleCondition(props, f.Property, f.Operator, f.Value) {
-			return false
-		}
-	}
-	return true
 }

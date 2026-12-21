@@ -8,10 +8,11 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("record not found")
-	ErrConflict     = errors.New("record already exists")
-	ErrForbidden    = errors.New("forbidden")
-	ErrUnsupported  = errors.New("storage backend not configured")
+	ErrNotFound    = errors.New("record not found")
+	ErrConflict    = errors.New("record already exists")
+	ErrInvalid     = errors.New("invalid request")
+	ErrForbidden   = errors.New("forbidden")
+	ErrUnsupported = errors.New("storage backend not configured")
 )
 
 // Role levels for organization RBAC.
@@ -165,6 +166,8 @@ type Event struct {
 	Country        string    `json:"country"`
 	PropertiesJSON string    `json:"properties_json"`
 	Timestamp      time.Time `json:"timestamp"`
+	// Groups holds the event's group keys by group type index (group_0..4).
+	Groups [MaxGroupTypes]string `json:"-"`
 }
 
 type Replay struct {
@@ -179,25 +182,6 @@ type Replay struct {
 	HasErrors   bool      `json:"has_errors"`
 	StoragePath string    `json:"-"`
 	CreatedAt   time.Time `json:"created_at"`
-}
-
-type FlagRule struct {
-	Property string `json:"property"`
-	Operator string `json:"operator"` // "equals", "contains", "ends_with"
-	Value    string `json:"value"`
-}
-
-type FeatureFlag struct {
-	ID                string     `json:"id"`
-	ProjectID         string     `json:"project_id"`
-	Key               string     `json:"key"`
-	Description       string     `json:"description"`
-	Enabled           bool       `json:"enabled"`
-	RolloutPercentage int        `json:"rollout_percentage"`
-	RulesJSON         string     `json:"-"`
-	Rules             []FlagRule `json:"rules"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	CreatedAt         time.Time  `json:"created_at"`
 }
 
 type UsageMonthly struct {
@@ -295,10 +279,10 @@ type FunnelReport struct {
 }
 
 type RetentionCohort struct {
-	CohortWeek  string    `json:"cohort_week"`
-	CohortSize  int64     `json:"cohort_size"`
-	Retention   []float64 `json:"retention"` // Week 0 (100%), Week 1..N percentages
-	Counts      []int64   `json:"counts"`
+	CohortWeek string    `json:"cohort_week"`
+	CohortSize int64     `json:"cohort_size"`
+	Retention  []float64 `json:"retention"` // Week 0 (100%), Week 1..N percentages
+	Counts     []int64   `json:"counts"`
 }
 
 type RetentionReport struct {
@@ -333,20 +317,11 @@ type MetadataStore interface {
 	// Projects
 	CreateProject(ctx context.Context, p *Project) error
 	GetProject(ctx context.Context, projectID string) (*Project, error)
-	GetProjectByPublicKey(ctx context.Context, publicKey string) (*Project, error)
-	GetProjectByAPIKey(ctx context.Context, apiKey string) (*Project, error)
 	ListProjects(ctx context.Context, orgID string) ([]Project, error)
 	CountProjects(ctx context.Context, orgID string) (int, error)
 	UpdateProject(ctx context.Context, p *Project) error
 	RotateProjectKeys(ctx context.Context, projectID, publicKey, secretKey string) error
 	DeleteProject(ctx context.Context, projectID string) error
-
-	// Feature Flags
-	CreateFeatureFlag(ctx context.Context, f *FeatureFlag) error
-	GetFeatureFlag(ctx context.Context, projectID, flagID string) (*FeatureFlag, error)
-	ListFeatureFlags(ctx context.Context, projectID string) ([]FeatureFlag, error)
-	UpdateFeatureFlag(ctx context.Context, f *FeatureFlag) error
-	DeleteFeatureFlag(ctx context.Context, projectID, flagID string) error
 
 	// Usage Metering
 	GetUsageMonthly(ctx context.Context, orgID, yearMonth string) (*UsageMonthly, error)
@@ -367,8 +342,6 @@ type EventStore interface {
 	QueryWebAnalytics(ctx context.Context, projectID string, start, end time.Time) (*WebAnalyticsReport, error)
 	QueryEvents(ctx context.Context, q EventQuery) (*EventListResult, error)
 	ListEventNames(ctx context.Context, projectID string, start, end time.Time) ([]string, error)
-	QueryFunnel(ctx context.Context, projectID string, steps []string, start, end time.Time) (*FunnelReport, error)
-	QueryRetention(ctx context.Context, projectID string, start, end time.Time, weeks int) (*RetentionReport, error)
 }
 
 type ReplayStore interface {
@@ -384,9 +357,9 @@ type Bundle struct {
 	Events        EventStore
 	Replays       ReplayStore
 	Identity      IdentityStore
-	FlagsV2       FlagsV2Store
+	Flags         FlagStore
 	Experiments   ExperimentStore
-	AnalyticsV2   AnalyticsV2Store
+	Analytics     AnalyticsStore
 	Observability ObservabilityStore
 	Ping          func(ctx context.Context) error
 	Close         func() error

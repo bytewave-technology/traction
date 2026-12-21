@@ -112,6 +112,12 @@ export interface FunnelReport {
   overall_conversion: number;
 }
 
+export interface FunnelBreakdownReport {
+  overall: FunnelReport;
+  breakdowns?: Record<string, FunnelReport>;
+  drop_off_sessions?: Record<number, string[]>;
+}
+
 export interface RetentionCohort {
   cohort_week: string;
   cohort_size: number;
@@ -134,24 +140,6 @@ export interface ReplayItem {
   duration_ms: number;
   events_count: number;
   has_errors: boolean;
-  created_at: string;
-}
-
-export interface FlagRule {
-  property: string;
-  operator: 'equals' | 'contains' | 'ends_with';
-  value: string;
-}
-
-export interface FeatureFlag {
-  id: string;
-  project_id: string;
-  key: string;
-  description: string;
-  enabled: boolean;
-  rollout_percentage: number;
-  rules: FlagRule[];
-  updated_at: string;
   created_at: string;
 }
 
@@ -201,6 +189,407 @@ export interface ProxyVerificationResult {
   resolved_cname?: string;
   resolved_ips?: string[];
   message: string;
+}
+
+// --- Environments & Flags ---
+
+export interface Environment {
+  id: string;
+  project_id: string;
+  key: string;
+  name: string;
+  public_write_key: string;
+  secret_api_key: string;
+  is_default: boolean;
+  sort_order: number;
+}
+
+export interface FlagVariant {
+  key: string;
+  name?: string;
+  value: unknown;
+  payload?: unknown;
+  description?: string;
+}
+
+export interface FlagCondition {
+  source?: string;
+  property: string;
+  operator: string;
+  value: unknown;
+}
+
+export interface FlagRuleGroup {
+  id?: string;
+  description?: string;
+  conditions: FlagCondition[];
+  or_groups?: FlagCondition[][];
+  variant_key?: string;
+  weights?: Record<string, number>;
+  rollout_bps?: number;
+}
+
+export interface FlagOverride {
+  attribute: string;
+  value: string;
+  variant_key: string;
+}
+
+export interface FlagPrerequisite {
+  flag_key: string;
+  variant_key?: string;
+}
+
+export interface FlagConfig {
+  id?: string;
+  flag_id?: string;
+  environment_id: string;
+  enabled: boolean;
+  default_variant_key: string;
+  off_variant_key: string;
+  default_weights: Record<string, number>;
+  rollout_bps: number;
+  rules: FlagRuleGroup[];
+  overrides: FlagOverride[];
+  prerequisites: FlagPrerequisite[];
+  schedule?: { at: string; enabled?: boolean; variant_key?: string; rollout_bps?: number; applied?: boolean }[];
+  version?: number;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+export interface FeatureFlag {
+  id: string;
+  project_id: string;
+  key: string;
+  name: string;
+  description: string;
+  type: 'boolean' | 'string' | 'number' | 'json';
+  tags: string[];
+  owner: string;
+  is_kill_switch: boolean;
+  temporary: boolean;
+  expires_at?: string;
+  archived_at?: string;
+  salt: string;
+  hash_attribute: string;
+  namespace_id?: string;
+  variants: FlagVariant[];
+  config?: FlagConfig;
+  eval_count_7d: number;
+  last_eval_at?: string;
+  is_stale: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FlagSegment {
+  id: string;
+  project_id: string;
+  key: string;
+  name: string;
+  description: string;
+  conditions: FlagCondition[];
+  included_ids: string[];
+  excluded_ids: string[];
+  updated_at: string;
+}
+
+export interface FlagRevision {
+  id: string;
+  version: number;
+  snapshot_json: string;
+  actor_id: string;
+  actor_email?: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface EvalTraceResult {
+  flag_key: string;
+  flag_type: string;
+  enabled: boolean;
+  variant: string;
+  value: unknown;
+  payload?: unknown;
+  reason: string;
+  bucket_bps: number;
+  hash_attribute: string;
+  hash_value: string;
+  version: number;
+  trace?: { stage: string; detail: string; matched: boolean }[];
+}
+
+// --- Experiments ---
+
+export interface Namespace {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  allocations: Record<string, [number, number]>;
+}
+
+export interface Metric {
+  id: string;
+  name: string;
+  description: string;
+  type: 'binomial' | 'count' | 'revenue' | 'continuous' | 'funnel' | 'retention' | 'ratio';
+  event_name: string;
+  denominator_event?: string;
+  property_name?: string;
+  window_hours: number;
+  direction: 'increase_is_good' | 'decrease_is_good';
+  is_guardrail: boolean;
+}
+
+export interface Experiment {
+  id: string;
+  environment_id: string;
+  flag_id: string;
+  flag_key?: string;
+  name: string;
+  hypothesis: string;
+  status: 'draft' | 'running' | 'paused' | 'concluded';
+  hash_attribute: string;
+  namespace_id?: string;
+  namespace_start_bps: number;
+  namespace_end_bps: number;
+  traffic_allocation_bps: number;
+  variants: { key: string; name: string; is_control: boolean; weight_bps: number }[];
+  metrics: { metric_id: string; role: 'primary' | 'secondary' | 'guardrail' }[];
+  min_sample_size: number;
+  min_days: number;
+  significance_level: number;
+  auto_stop_on_guardrail: boolean;
+  winner_variant?: string;
+  started_at?: string;
+  ended_at?: string;
+}
+
+export interface VariantComparison {
+  variant_key: string;
+  users: number;
+  conversions: number;
+  rate_or_mean: number;
+  control_rate_or_mean: number;
+  relative_lift_pct: number;
+  ci_low: number;
+  ci_high: number;
+  statistic: number;
+  p_value: number;
+  significant: boolean;
+  chance_to_beat_control: number;
+  expected_loss: number;
+  is_winner: boolean;
+  is_harmful: boolean;
+}
+
+export interface ExperimentResultsResponse {
+  experiment: Experiment;
+  health: { total_users: number; multiple_exposed: number; counts_by_variant: Record<string, number>; breakdown_options: string[] };
+  srm: { observed: number[]; expected: number[]; chi_squared: number; p_value: number; mismatch: boolean };
+  elapsed_days: number;
+  peeking_warning?: string;
+  metrics: {
+    metric: Metric;
+    role: string;
+    control: VariantComparison;
+    variants: VariantComparison[];
+    breakdowns?: Record<string, VariantComparison[]>;
+    has_warning: boolean;
+    warning_text?: string;
+  }[];
+}
+
+// --- Identity, Product Analytics, Observability ---
+
+export interface Person {
+  id: string;
+  properties: Record<string, unknown>;
+  distinct_ids?: string[];
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface GroupRecord {
+  group_type: string;
+  group_key: string;
+  properties: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface Cohort {
+  id: string;
+  name: string;
+  description: string;
+  definition: { match: string; conditions: { kind: string; property?: string; operator?: string; value?: unknown; event?: string; min_count?: number; days?: number }[] };
+  member_count: number;
+}
+
+export interface ErrorIssue {
+  id: string;
+  fingerprint: string;
+  type: string;
+  title: string;
+  culprit: string;
+  status: 'open' | 'resolved' | 'ignored';
+  release: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  occurrences: number;
+  affected_users: number;
+  flag_correlation?: Record<string, Record<string, number>>;
+}
+
+export interface ErrorEvent {
+  id: string;
+  message: string;
+  stack_trace: string;
+  distinct_id: string;
+  session_id: string;
+  replay_id?: string;
+  url: string;
+  browser: string;
+  os: string;
+  release: string;
+  active_flags: Record<string, unknown>;
+  timestamp: string;
+}
+
+export interface Survey {
+  id: string;
+  name: string;
+  description: string;
+  active: boolean;
+  questions: { id: string; type: string; question: string; choices?: string[] }[];
+  targeting: { url_contains?: string; event_name?: string; flag_key?: string; flag_variant?: string };
+  response_count: number;
+}
+
+export interface Webhook {
+  id: string;
+  name: string;
+  url: string;
+  format: 'json' | 'slack' | 'discord';
+  events: string[];
+  enabled: boolean;
+  last_status: number;
+  last_error?: string;
+  last_fired_at?: string;
+}
+
+export interface SQLResult {
+  columns: string[];
+  rows: unknown[][];
+  row_count: number;
+  truncated: boolean;
+  duration_ms: number;
+}
+
+// --- Insights: trends, dashboards, saved queries ---
+
+export type FilterSource = 'event' | 'person' | 'group' | 'cohort';
+export type FilterOperator =
+  | 'equals' | 'not_equals' | 'contains' | 'not_contains' | 'regex' | 'not_regex'
+  | 'gt' | 'gte' | 'lt' | 'lte' | 'exists' | 'not_exists' | 'in' | 'not_in';
+
+export interface PropertyFilter {
+  source?: FilterSource;
+  property: string;
+  operator: FilterOperator;
+  value?: unknown;
+  group_type?: string;
+}
+
+export type TrendMath = 'total' | 'unique_users' | 'unique_groups' | 'unique_sessions' | 'sum' | 'avg' | 'min' | 'max';
+
+export interface TrendSeries {
+  event: string;
+  name?: string;
+  math: TrendMath;
+  math_property?: string;
+  math_group_type?: string;
+  filters?: PropertyFilter[];
+}
+
+export type ChartDisplay = 'line' | 'bar' | 'number' | 'table';
+
+export interface TrendsRequest {
+  range: string;
+  interval: 'hour' | 'day' | 'week' | 'month';
+  series: TrendSeries[];
+  formulas?: string[];
+  breakdown?: string;
+  breakdown_limit?: number;
+  filters?: PropertyFilter[];
+  filter_test_accounts?: boolean;
+  compare_to_previous?: boolean;
+  /** How a saved insight is drawn; the server ignores it. */
+  display?: ChartDisplay;
+}
+
+export interface TrendSeriesResult {
+  label: string;
+  name: string;
+  event?: string;
+  math?: string;
+  breakdown_value?: string;
+  is_formula?: boolean;
+  compare?: 'previous';
+  points: Record<string, number>;
+  total: number;
+}
+
+export interface TrendsReport {
+  buckets: string[];
+  series: TrendSeriesResult[];
+}
+
+export interface GroupType {
+  group_type: string;
+  group_index: number;
+}
+
+export type InsightKind = 'trends' | 'funnel' | 'retention' | 'paths' | 'stickiness' | 'sql';
+
+export interface Insight {
+  id: string;
+  dashboard_id?: string;
+  name: string;
+  description: string;
+  kind: InsightKind;
+  query_config: Record<string, unknown>;
+  col_span: number;
+  sort_order: number;
+}
+
+export interface Dashboard {
+  id: string;
+  name: string;
+  description: string;
+  pinned: boolean;
+  insights?: Insight[];
+}
+
+export interface PathCleaningRule {
+  regex: string;
+  alias: string;
+}
+
+export interface ProjectSettings {
+  persistence_mode: 'cookieless' | 'localStorage';
+  ignored_ips: string;
+  autocapture: boolean;
+  replay_sample_rate: number;
+  replay_errors_only: boolean;
+  mask_text_selectors: string;
+  block_selectors: string;
+  capture_console: boolean;
+  capture_network: boolean;
+  retention_days: number;
+  test_account_filters: PropertyFilter[];
+  path_cleaning_rules: PathCleaningRule[];
 }
 
 class ApiError extends Error {
@@ -325,14 +714,25 @@ export const api = {
   },
   listEventNames: (projectId: string, range = '30d') =>
     request<{ event_names: string[] }>(`/api/projects/${projectId}/events/names?range=${range}`),
-  queryFunnel: (projectId: string, steps: string[], range: string) =>
-    request<FunnelReport>(`/api/projects/${projectId}/analytics/funnel`, {
+  queryFunnel: (
+    projectId: string,
+    payload: {
+      steps: string[];
+      range: string;
+      window_seconds?: number;
+      order_mode?: 'strict' | 'any';
+      breakdown?: string;
+      group_type?: string;
+      filter_test_accounts?: boolean;
+    }
+  ) =>
+    request<FunnelBreakdownReport>(`/api/projects/${projectId}/analytics/funnel`, {
       method: 'POST',
-      body: JSON.stringify({ steps, range }),
+      body: JSON.stringify(payload),
     }),
-  queryRetention: (projectId: string, range = '90d', weeks = 8) =>
+  queryRetention: (projectId: string, range = '90d', periods = 8, granularity: 'day' | 'week' | 'month' = 'week') =>
     request<RetentionReport>(
-      `/api/projects/${projectId}/analytics/retention?range=${range}&weeks=${weeks}`
+      `/api/projects/${projectId}/analytics/retention?range=${range}&periods=${periods}&granularity=${granularity}`
     ),
 
   // Replays
@@ -342,41 +742,6 @@ export const api = {
     request<{ replay: ReplayItem; events: unknown[] }>(
       `/api/projects/${projectId}/replays/${replayId}`
     ),
-
-  // Feature Flags
-  listFlags: (projectId: string) =>
-    request<{ flags: FeatureFlag[] }>(`/api/projects/${projectId}/flags`),
-  createFlag: (
-    projectId: string,
-    payload: {
-      key: string;
-      description?: string;
-      enabled: boolean;
-      rollout_percentage: number;
-      rules: FlagRule[];
-    }
-  ) =>
-    request<{ flag: FeatureFlag }>(`/api/projects/${projectId}/flags`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updateFlag: (
-    projectId: string,
-    flagId: string,
-    payload: Partial<{
-      key: string;
-      description: string;
-      enabled: boolean;
-      rollout_percentage: number;
-      rules: FlagRule[];
-    }>
-  ) =>
-    request<{ flag: FeatureFlag }>(`/api/projects/${projectId}/flags/${flagId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
-  deleteFlag: (projectId: string, flagId: string) =>
-    request<{ ok: boolean }>(`/api/projects/${projectId}/flags/${flagId}`, { method: 'DELETE' }),
 
   // Billing
   listPlans: () =>
@@ -414,4 +779,151 @@ export const api = {
     ),
   deleteProxy: (orgId: string, proxyId: string) =>
     request<{ ok: boolean }>(`/api/orgs/${orgId}/proxies/${proxyId}`, { method: 'DELETE' }),
+
+
+  // Environments & Flags
+  listEnvironments: (pid: string) => request<{ environments: Environment[] }>(`/api/projects/${pid}/environments`),
+  createEnvironment: (pid: string, key: string, name: string) =>
+    request<{ environment: Environment }>(`/api/projects/${pid}/environments`, { method: 'POST', body: JSON.stringify({ key, name }) }),
+  listFlags: (pid: string, envId: string, archived = false) =>
+    request<{ flags: FeatureFlag[] }>(`/api/projects/${pid}/flags?env_id=${envId}&archived=${archived}`),
+  createFlag: (pid: string, payload: Record<string, unknown>) =>
+    request<{ flag: FeatureFlag }>(`/api/projects/${pid}/flags`, { method: 'POST', body: JSON.stringify(payload) }),
+  updateFlagMeta: (pid: string, fid: string, payload: Record<string, unknown>) =>
+    request<{ flag: FeatureFlag }>(`/api/projects/${pid}/flags/${fid}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  updateFlagConfig: (pid: string, fid: string, envId: string, config: FlagConfig, reason = '') =>
+    request<{ config: FlagConfig; flag: FeatureFlag }>(`/api/projects/${pid}/flags/${fid}/environments/${envId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ config, reason }),
+    }),
+  copyFlagConfig: (pid: string, fid: string, from_env_id: string, to_env_id: string) =>
+    request<{ config: FlagConfig }>(`/api/projects/${pid}/flags/${fid}/copy-config`, {
+      method: 'POST',
+      body: JSON.stringify({ from_env_id, to_env_id }),
+    }),
+  deleteFlag: (pid: string, fid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/flags/${fid}`, { method: 'DELETE' }),
+  listFlagRevisions: (pid: string, fid: string, envId: string) =>
+    request<{ revisions: FlagRevision[] }>(`/api/projects/${pid}/flags/${fid}/environments/${envId}/revisions`),
+  rollbackFlag: (pid: string, fid: string, envId: string, version: number) =>
+    request<{ config: FlagConfig }>(`/api/projects/${pid}/flags/${fid}/environments/${envId}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ version }),
+    }),
+  playground: (pid: string, payload: { environment_id: string; flag_key?: string; distinct_id: string; properties?: Record<string, unknown> }) =>
+    request<{ result?: EvalTraceResult; results?: Record<string, EvalTraceResult> }>(`/api/projects/${pid}/flags/playground`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listSegments: (pid: string) => request<{ segments: FlagSegment[] }>(`/api/projects/${pid}/segments`),
+  createSegment: (pid: string, payload: Partial<FlagSegment>) =>
+    request<{ segment: FlagSegment }>(`/api/projects/${pid}/segments`, { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSegment: (pid: string, sid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/segments/${sid}`, { method: 'DELETE' }),
+
+  // Experiments
+  listNamespaces: (pid: string) => request<{ namespaces: Namespace[] }>(`/api/projects/${pid}/namespaces`),
+  createNamespace: (pid: string, payload: { key: string; name: string; description?: string }) =>
+    request<{ namespace: Namespace }>(`/api/projects/${pid}/namespaces`, { method: 'POST', body: JSON.stringify(payload) }),
+  listMetrics: (pid: string) => request<{ metrics: Metric[] }>(`/api/projects/${pid}/metrics`),
+  createMetric: (pid: string, payload: Partial<Metric>) =>
+    request<{ metric: Metric }>(`/api/projects/${pid}/metrics`, { method: 'POST', body: JSON.stringify(payload) }),
+  deleteMetric: (pid: string, mid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/metrics/${mid}`, { method: 'DELETE' }),
+  powerCalc: (pid: string, params: Record<string, string>) =>
+    request<{ baseline_rate: number; observed_users_30d: number; per_variant: number; total_required: number; estimated_days: number }>(
+      `/api/projects/${pid}/experiments/power?${new URLSearchParams(params).toString()}`
+    ),
+  listExperiments: (pid: string) => request<{ experiments: Experiment[] }>(`/api/projects/${pid}/experiments`),
+  createExperiment: (pid: string, payload: Record<string, unknown>) =>
+    request<{ experiment: Experiment }>(`/api/projects/${pid}/experiments`, { method: 'POST', body: JSON.stringify(payload) }),
+  experimentAction: (pid: string, eid: string, action: 'start' | 'pause' | 'conclude' | 'ship', body?: Record<string, unknown>) =>
+    request<{ experiment: Experiment }>(`/api/projects/${pid}/experiments/${eid}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  experimentResults: (pid: string, eid: string, breakdown = '') =>
+    request<ExperimentResultsResponse>(`/api/projects/${pid}/experiments/${eid}/results${breakdown ? `?breakdown=${encodeURIComponent(breakdown)}` : ''}`),
+  deleteExperiment: (pid: string, eid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/experiments/${eid}`, { method: 'DELETE' }),
+
+  // Identity
+  listPersons: (pid: string, search = '') =>
+    request<{ persons: Person[]; total: number }>(`/api/projects/${pid}/persons?search=${encodeURIComponent(search)}`),
+  getPerson: (pid: string, personId: string) =>
+    request<{ person: Person; events: { id: string; event_name: string; pathname: string; timestamp: string }[]; flags: Record<string, EvalTraceResult> }>(
+      `/api/projects/${pid}/persons/${personId}`
+    ),
+  listGroups: (pid: string, type = '') =>
+    request<{ groups: GroupRecord[]; total: number }>(`/api/projects/${pid}/groups?group_type=${encodeURIComponent(type)}`),
+  upsertGroup: (pid: string, payload: { group_type: string; group_key: string; properties: Record<string, unknown> }) =>
+    request<{ group: GroupRecord }>(`/api/projects/${pid}/groups`, { method: 'POST', body: JSON.stringify(payload) }),
+  listCohorts: (pid: string) => request<{ cohorts: Cohort[] }>(`/api/projects/${pid}/cohorts`),
+  createCohort: (pid: string, payload: Partial<Cohort>) =>
+    request<{ cohort: Cohort }>(`/api/projects/${pid}/cohorts`, { method: 'POST', body: JSON.stringify(payload) }),
+  deleteCohort: (pid: string, cid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/cohorts/${cid}`, { method: 'DELETE' }),
+
+  // Product analytics & SQL
+  trends: (pid: string, payload: TrendsRequest) =>
+    request<TrendsReport>(`/api/projects/${pid}/analytics/trends`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listGroupTypes: (pid: string) => request<{ group_types: GroupType[] }>(`/api/projects/${pid}/group-types`),
+  paths: (pid: string, mode = 'pages', range = '30d') =>
+    request<{ mode: string; links: { step: number; source: string; target: string; count: number }[]; nodes: string[] }>(
+      `/api/projects/${pid}/analytics/paths?mode=${mode}&range=${range}`
+    ),
+  stickiness: (pid: string, eventName = '', range = '30d') =>
+    request<{ event_name: string; total_users: number; max_days: number; buckets: { days: number; users: number; pct: number }[] }>(
+      `/api/projects/${pid}/analytics/stickiness?range=${range}&event_name=${encodeURIComponent(eventName)}`
+    ),
+  runSQL: (pid: string, query: string) =>
+    request<SQLResult>(`/api/projects/${pid}/sql`, { method: 'POST', body: JSON.stringify({ query }) }),
+  listDashboards: (pid: string) => request<{ dashboards: Dashboard[] }>(`/api/projects/${pid}/dashboards`),
+  getDashboard: (pid: string, did: string) => request<{ dashboard: Dashboard }>(`/api/projects/${pid}/dashboards/${did}`),
+  createDashboard: (pid: string, name: string, description = '') =>
+    request<{ dashboard: Dashboard }>(`/api/projects/${pid}/dashboards`, { method: 'POST', body: JSON.stringify({ name, description }) }),
+  updateDashboard: (pid: string, did: string, payload: Partial<Pick<Dashboard, 'name' | 'description' | 'pinned'>>) =>
+    request<{ dashboard: Dashboard }>(`/api/projects/${pid}/dashboards/${did}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteDashboard: (pid: string, did: string) =>
+    request<{ ok: boolean }>(`/api/projects/${pid}/dashboards/${did}`, { method: 'DELETE' }),
+  createInsight: (pid: string, payload: Pick<Insight, 'name' | 'kind' | 'query_config'> & Partial<Pick<Insight, 'dashboard_id' | 'description' | 'col_span'>>) =>
+    request<{ insight: Insight }>(`/api/projects/${pid}/insights`, { method: 'POST', body: JSON.stringify(payload) }),
+  updateInsight: (pid: string, iid: string, payload: Partial<Omit<Insight, 'id'>>) =>
+    request<{ insight: Insight }>(`/api/projects/${pid}/insights/${iid}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteInsight: (pid: string, iid: string) =>
+    request<{ ok: boolean }>(`/api/projects/${pid}/insights/${iid}`, { method: 'DELETE' }),
+  insightResult: (pid: string, iid: string, range = '') =>
+    request<{ insight: Insight; result: unknown }>(
+      `/api/projects/${pid}/insights/${iid}/result${range ? `?range=${encodeURIComponent(range)}` : ''}`
+    ),
+  getProjectSettings: (pid: string) => request<{ settings: ProjectSettings }>(`/api/projects/${pid}/settings`),
+  updateProjectSettings: (pid: string, settings: ProjectSettings) =>
+    request<{ settings: ProjectSettings }>(`/api/projects/${pid}/settings`, { method: 'PUT', body: JSON.stringify(settings) }),
+  listEventMeta: (pid: string) =>
+    request<{ events: { event_name: string; description: string; volume_30d: number; verified: boolean; hidden: boolean }[] }>(`/api/projects/${pid}/events/meta`),
+  listActions: (pid: string) => request<{ actions: { id: string; name: string; description: string; steps: unknown[] }[] }>(`/api/projects/${pid}/actions`),
+  createAction: (pid: string, name: string, description: string, steps: { event_name: string; url_contains?: string }[]) =>
+    request<{ action: { id: string; name: string } }>(`/api/projects/${pid}/actions`, { method: 'POST', body: JSON.stringify({ name, description, steps }) }),
+
+  // Observability
+  listErrors: (pid: string, status = 'open') => request<{ issues: ErrorIssue[] }>(`/api/projects/${pid}/errors?status=${status}`),
+  getError: (pid: string, issueId: string) => request<{ issue: ErrorIssue; events: ErrorEvent[] }>(`/api/projects/${pid}/errors/${issueId}`),
+  updateErrorStatus: (pid: string, issueId: string, status: 'open' | 'resolved' | 'ignored') =>
+    request<{ ok: boolean }>(`/api/projects/${pid}/errors/${issueId}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  replayTimeline: (pid: string, replayId: string) =>
+    request<{ timeline: { id: string; event_name: string; pathname: string; properties_json: string; timestamp: string }[] }>(
+      `/api/projects/${pid}/replays/${replayId}/timeline`
+    ),
+  listSurveys: (pid: string) => request<{ surveys: Survey[] }>(`/api/projects/${pid}/surveys`),
+  createSurvey: (pid: string, payload: Partial<Survey>) =>
+    request<{ survey: Survey }>(`/api/projects/${pid}/surveys`, { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSurvey: (pid: string, sid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/surveys/${sid}`, { method: 'DELETE' }),
+  listSurveyResponses: (pid: string, sid: string) =>
+    request<{ responses: { id: string; distinct_id: string; answers: Record<string, unknown>; active_flags: Record<string, unknown>; url: string; created_at: string }[] }>(
+      `/api/projects/${pid}/surveys/${sid}/responses`
+    ),
+  listWebhooks: (pid: string) => request<{ webhooks: Webhook[] }>(`/api/projects/${pid}/webhooks`),
+  createWebhook: (pid: string, payload: Partial<Webhook>) =>
+    request<{ webhook: Webhook }>(`/api/projects/${pid}/webhooks`, { method: 'POST', body: JSON.stringify(payload) }),
+  deleteWebhook: (pid: string, wid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/webhooks/${wid}`, { method: 'DELETE' }),
+  testWebhook: (pid: string, wid: string) => request<{ ok: boolean; status: number }>(`/api/projects/${pid}/webhooks/${wid}/test`, { method: 'POST' }),
+  backupNow: (orgId: string) => request<{ ok: boolean; path: string }>(`/api/orgs/${orgId}/maintenance/backup`, { method: 'POST' }),
 };

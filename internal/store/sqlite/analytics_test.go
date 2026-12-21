@@ -72,10 +72,17 @@ func TestFunnelCalculation(t *testing.T) {
 		t.Fatalf("insert events: %v", err)
 	}
 
-	report, err := bundle.Events.QueryFunnel(ctx, projID, []string{"$pageview", "signup_started", "checkout_done"}, base.Add(-1*time.Hour), time.Now().UTC())
+	full, err := bundle.Analytics.QueryFunnel(ctx, store.FunnelQuery{
+		ProjectID: projID,
+		Steps:     []string{"$pageview", "signup_started", "checkout_done"},
+		Start:     base.Add(-1 * time.Hour),
+		End:       time.Now().UTC(),
+		OrderMode: "strict",
+	})
 	if err != nil {
 		t.Fatalf("query funnel: %v", err)
 	}
+	report := full.Overall
 	if len(report.Steps) != 3 {
 		t.Fatalf("expected 3 funnel steps, got %d", len(report.Steps))
 	}
@@ -141,7 +148,13 @@ func TestRetentionCohorts(t *testing.T) {
 		t.Fatalf("insert retention events: %v", err)
 	}
 
-	rep, err := bundle.Events.QueryRetention(ctx, projID, w0.AddDate(0, 0, -7), w2.Add(24*time.Hour), 8)
+	rep, err := bundle.Analytics.QueryRetention(ctx, store.RetentionQuery{
+		ProjectID:   projID,
+		Start:       w0.AddDate(0, 0, -7),
+		End:         w2.Add(24 * time.Hour),
+		Granularity: "week",
+		Periods:     8,
+	})
 	if err != nil {
 		t.Fatalf("query retention: %v", err)
 	}

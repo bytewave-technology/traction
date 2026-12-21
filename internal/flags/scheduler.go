@@ -10,23 +10,23 @@ import (
 
 // Scheduler runs a lightweight background tick to apply scheduled flag toggles and progressive rollouts.
 type Scheduler struct {
-	flagsV2  store.FlagsV2Store
-	hub      *StreamHub
-	interval time.Duration
-	stopCh   chan struct{}
-	doneCh   chan struct{}
+	flagStore store.FlagStore
+	hub       *StreamHub
+	interval  time.Duration
+	stopCh    chan struct{}
+	doneCh    chan struct{}
 }
 
-func NewScheduler(flagsV2 store.FlagsV2Store, hub *StreamHub, interval time.Duration) *Scheduler {
+func NewScheduler(flagStore store.FlagStore, hub *StreamHub, interval time.Duration) *Scheduler {
 	if interval <= 0 {
 		interval = time.Minute
 	}
 	return &Scheduler{
-		flagsV2:  flagsV2,
-		hub:      hub,
-		interval: interval,
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
+		flagStore: flagStore,
+		hub:       hub,
+		interval:  interval,
+		stopCh:    make(chan struct{}),
+		doneCh:    make(chan struct{}),
 	}
 }
 
@@ -47,10 +47,10 @@ func (s *Scheduler) Start() {
 }
 
 func (s *Scheduler) Tick(ctx context.Context) {
-	if s.flagsV2 == nil {
+	if s.flagStore == nil {
 		return
 	}
-	applied, err := s.flagsV2.ApplyDueFlagSchedules(ctx, time.Now().UTC())
+	applied, err := s.flagStore.ApplyDueFlagSchedules(ctx, time.Now().UTC())
 	if err != nil {
 		slog.Warn("flag scheduler tick failed", "err", err)
 		return

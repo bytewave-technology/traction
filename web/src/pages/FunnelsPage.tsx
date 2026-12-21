@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ArrowDown, Play, Plus, Trash2 } from 'lucide-react';
-import { api, type FunnelReport } from '@/lib/api';
+import { api, type FunnelReport, type GroupType } from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { formatDuration, formatNumber } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
+import { SaveInsight } from '@/components/insights/SaveInsight';
 
 export function FunnelsPage() {
   const { currentProject, range } = useApp();
@@ -15,6 +17,14 @@ export function FunnelsPage() {
   const [report, setReport] = useState<FunnelReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [groupTypes, setGroupTypes] = useState<GroupType[]>([]);
+  const [countBy, setCountBy] = useState('');
+  const [testAccounts, setTestAccounts] = useState(true);
+
+  useEffect(() => {
+    if (!currentProject) return;
+    api.listGroupTypes(currentProject.id).then((r) => setGroupTypes(r.group_types || [])).catch(() => {});
+  }, [currentProject]);
 
   useEffect(() => {
     if (!currentProject) return;
@@ -44,20 +54,26 @@ export function FunnelsPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await api.queryFunnel(currentProject.id, cleaned, range);
-      setReport(data);
+      const data = await api.queryFunnel(currentProject.id, {
+        steps: cleaned,
+        range,
+        order_mode: 'strict',
+        group_type: countBy || undefined,
+        filter_test_accounts: testAccounts,
+      });
+      setReport(data.overall);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to compute funnel');
     } finally {
       setLoading(false);
     }
-  }, [currentProject, steps, range]);
+  }, [currentProject, steps, range, countBy, testAccounts]);
 
   useEffect(() => {
     if (currentProject) {
       runFunnel();
     }
-  }, [currentProject, range]);
+  }, [currentProject, range, countBy, testAccounts]);
 
   const updateStep = (idx: number, val: string) => {
     setSteps((prev) => prev.map((s, i) => (i === idx ? val : s)));
@@ -128,6 +144,36 @@ export function FunnelsPage() {
               )}
             </div>
           ))}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-1.5 text-xs text-muted">
+            Count
+            <select value={countBy} onChange={(e) => setCountBy(e.target.value)} className="h-8 rounded border border-border bg-surface px-2 text-xs">
+              <option value="">people</option>
+              {groupTypes.map((g) => (
+                <option key={g.group_type} value={g.group_type}>
+                  {g.group_type}s
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5 text-xs text-muted">
+            <Switch checked={testAccounts} onCheckedChange={setTestAccounts} /> Hide test accounts
+          </label>
+          <div className="ml-auto">
+            <SaveInsight
+              projectId={currentProject.id}
+              kind="funnel"
+              config={{
+                steps: steps.map((st) => st.trim()).filter(Boolean),
+                range,
+                order_mode: 'strict',
+                group_type: countBy || undefined,
+                filter_test_accounts: testAccounts,
+              }}
+              defaultName={steps.filter(Boolean).join(' → ')}
+            />
+          </div>
         </div>
         {error && <p className="mt-2 text-xs text-negative">{error}</p>}
       </Card>

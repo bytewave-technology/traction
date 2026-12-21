@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Bell, MessageSquare, Plus, Send, Trash2 } from 'lucide-react';
-import { apiV2, type Survey, type Webhook } from '@/lib/api_v2';
+import { api, type Survey, type Webhook } from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,7 +25,7 @@ export function SurveysPage() {
 
   const load = useCallback(async () => {
     if (!currentProject) return;
-    const [sRes, wRes] = await Promise.all([apiV2.listSurveys(currentProject.id), apiV2.listWebhooks(currentProject.id)]);
+    const [sRes, wRes] = await Promise.all([api.listSurveys(currentProject.id), api.listWebhooks(currentProject.id)]);
     setSurveys(sRes.surveys || []);
     setWebhooks(wRes.webhooks || []);
   }, [currentProject]);
@@ -81,7 +81,7 @@ export function SurveysPage() {
               size="sm"
               onClick={async () => {
                 if (!svName.trim()) return;
-                await apiV2.createSurvey(currentProject.id, {
+                await api.createSurvey(currentProject.id, {
                   name: svName.trim(),
                   active: true,
                   questions: [{ id: 'q1', type: svType, question: svQ.trim() }],
@@ -107,7 +107,7 @@ export function SurveysPage() {
                     {sv.response_count} responses {sv.targeting?.flag_key ? `· flag:${sv.targeting.flag_key}` : ''}
                   </p>
                 </div>
-                <Button variant="ghost" size="icon" onClick={async () => { await apiV2.deleteSurvey(currentProject.id, sv.id); load(); }}>
+                <Button variant="ghost" size="icon" onClick={async () => { await api.deleteSurvey(currentProject.id, sv.id); load(); }}>
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               </div>
@@ -132,7 +132,7 @@ export function SurveysPage() {
               size="sm"
               onClick={async () => {
                 if (!whURL.trim()) return;
-                await apiV2.createWebhook(currentProject.id, {
+                await api.createWebhook(currentProject.id, {
                   name: whName.trim() || whFmt,
                   url: whURL.trim(),
                   format: whFmt,
@@ -160,10 +160,10 @@ export function SurveysPage() {
                   <p className="truncate font-mono text-[10px] text-subtle">{w.url}</p>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  <Button variant="secondary" size="sm" onClick={async () => { await apiV2.testWebhook(currentProject.id, w.id); load(); }}>
+                  <Button variant="secondary" size="sm" onClick={async () => { await api.testWebhook(currentProject.id, w.id); load(); }}>
                     <Send className="h-3 w-3" /> Test
                   </Button>
-                  <Button variant="ghost" size="icon" onClick={async () => { await apiV2.deleteWebhook(currentProject.id, w.id); load(); }}>
+                  <Button variant="ghost" size="icon" onClick={async () => { await api.deleteWebhook(currentProject.id, w.id); load(); }}>
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </div>

@@ -129,7 +129,7 @@ const res = traction.getFeatureFlagLocal('paas-pricing', 'org_acme', {
 defer client.Shutdown()
 
 if client.IsFeatureEnabled("new-runtime", orgID, props, false) {
-    deployV2()
+    deployNewRuntime()
 }`,
   },
 };
