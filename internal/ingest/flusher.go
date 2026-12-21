@@ -14,6 +14,7 @@ const (
 	DefaultMaxBatchSize  = 500
 	DefaultFlushInterval = 2 * time.Second
 	DefaultChannelCap    = 16384
+	maxFlushRetries      = 3
 )
 
 type FlusherStats struct {
@@ -22,11 +23,13 @@ type FlusherStats struct {
 	TotalFlushed  int64     `json:"total_flushed"`
 	TotalDropped  int64     `json:"total_dropped"`
 	FlushErrors   int64     `json:"flush_errors"`
+	FlushRetries  int64     `json:"flush_retries"`
 	LastFlushAt   time.Time `json:"last_flush_at,omitempty"`
 }
 
 // BatchFlusher buffers incoming events in memory and persists them to EventStore
 // in a single transaction every 2 seconds or 500 events, whichever comes first.
+// Transient write errors are retried with bounded backoff before dropping.
 type BatchFlusher struct {
 	events        store.EventStore
 	maxBatchSize  int
@@ -40,6 +43,7 @@ type BatchFlusher struct {
 	totalFlushed atomic.Int64
 	totalDropped atomic.Int64
 	flushErrors  atomic.Int64
+	flushRetries atomic.Int64
 	lastFlushMu  sync.RWMutex
 	lastFlushAt  time.Time
 }
@@ -91,6 +95,7 @@ func (bf *BatchFlusher) Stats() FlusherStats {
 		TotalFlushed:  bf.totalFlushed.Load(),
 		TotalDropped:  bf.totalDropped.Load(),
 		FlushErrors:   bf.flushErrors.Load(),
+		FlushRetries:  bf.flushRetries.Load(),
 		LastFlushAt:   last,
 	}
 }
@@ -106,18 +111,29 @@ func (bf *BatchFlusher) run() {
 		if len(buf) == 0 {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := bf.events.InsertEventsBatch(ctx, buf)
-		cancel()
-		if err != nil {
-			bf.flushErrors.Add(1)
-			slog.Error("batch flush failed", "count", len(buf), "err", err)
-		} else {
-			bf.totalFlushed.Add(int64(len(buf)))
-			bf.lastFlushMu.Lock()
-			bf.lastFlushAt = time.Now().UTC()
-			bf.lastFlushMu.Unlock()
+		var err error
+		for attempt := 0; attempt <= maxFlushRetries; attempt++ {
+			if attempt > 0 {
+				bf.flushRetries.Add(1)
+				backoff := time.Duration(attempt*attempt) * 100 * time.Millisecond
+				time.Sleep(backoff)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err = bf.events.InsertEventsBatch(ctx, buf)
+			cancel()
+			if err == nil {
+				bf.totalFlushed.Add(int64(len(buf)))
+				bf.lastFlushMu.Lock()
+				bf.lastFlushAt = time.Now().UTC()
+				bf.lastFlushMu.Unlock()
+				buf = buf[:0]
+				return
+			}
+			slog.Warn("batch flush attempt failed", "attempt", attempt+1, "count", len(buf), "err", err)
 		}
+		bf.flushErrors.Add(1)
+		bf.totalDropped.Add(int64(len(buf)))
+		slog.Error("batch flush permanently failed after retries", "count", len(buf), "err", err)
 		buf = buf[:0]
 	}
 

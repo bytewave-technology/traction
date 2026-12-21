@@ -28,6 +28,7 @@ type Handler struct {
 	flusher   *BatchFlusher
 	evaluator *flags.Evaluator
 	meter     *metering.Meter
+	v2        *v2Deps
 }
 
 func NewHandler(meta store.MetadataStore, replays store.ReplayStore, flusher *BatchFlusher, evaluator *flags.Evaluator, meter *metering.Meter) *Handler {
@@ -90,15 +91,30 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proj, err := h.evaluator.GetProjectByPublicKey(r.Context(), pubKey)
+	akc, err := h.resolveKey(r, payload.APIKey)
 	if err != nil {
 		writePermissiveCORS(w, r, "")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid public_write_key"})
 		return
 	}
+	proj := akc.Project
 
 	if !checkAndWriteCORS(w, r, proj.AllowedDomains) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "origin not in project allowed_domains"})
+		return
+	}
+
+	// Respect ignored IPs & bot filter from project settings.
+	ip := auth.ClientIP(r)
+	ua := r.UserAgent()
+	if ps := h.getSettings(r, proj.ID); ps != nil {
+		if isIgnoredIP(ip, ps.IgnoredIPs) {
+			writeJSON(w, http.StatusAccepted, map[string]any{"status": "ignored_ip", "accepted": 0})
+			return
+		}
+	}
+	if isLikelyBot(ua) {
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "ignored_bot", "accepted": 0})
 		return
 	}
 
@@ -133,8 +149,6 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UTC()
-	ip := auth.ClientIP(r)
-	ua := r.UserAgent()
 	uaInfo := ParseUserAgent(ua)
 	country := extractCountry(r)
 	cookielessID := CookielessDistinctID(proj.ID, ip, ua, now)
@@ -220,6 +234,7 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	h.syncIdentityEvents(r, proj.ID, batch)
 	accepted := h.flusher.Enqueue(batch)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":   "queued",
@@ -228,10 +243,11 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 type flagsRequest struct {
-	APIKey         string         `json:"api_key"`
-	PublicWriteKey string         `json:"public_write_key"`
-	DistinctID     string         `json:"distinct_id"`
-	Properties     map[string]any `json:"properties"`
+	APIKey         string                    `json:"api_key"`
+	PublicWriteKey string                    `json:"public_write_key"`
+	DistinctID     string                    `json:"distinct_id"`
+	Properties     map[string]any            `json:"properties"`
+	Groups         map[string]map[string]any `json:"groups"`
 }
 
 func (h *Handler) HandleFlags(w http.ResponseWriter, r *http.Request) {
@@ -260,12 +276,13 @@ func (h *Handler) HandleFlags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proj, err := h.evaluator.GetProjectByPublicKey(r.Context(), pubKey)
+	akc, err := h.resolveKey(r, key)
 	if err != nil {
 		writePermissiveCORS(w, r, "")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid public_write_key"})
 		return
 	}
+	proj := akc.Project
 
 	if !checkAndWriteCORS(w, r, proj.AllowedDomains) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "origin not in project allowed_domains"})
@@ -277,15 +294,73 @@ func (h *Handler) HandleFlags(w http.ResponseWriter, r *http.Request) {
 		distinctID = CookielessDistinctID(proj.ID, auth.ClientIP(r), r.UserAgent(), time.Now().UTC())
 	}
 
-	evaluated, err := h.evaluator.EvaluateAll(r.Context(), proj.ID, distinctID, req.Properties)
+	// Merge legacy v1 boolean map with rich v2 evaluation details (zero raw rules leaked to browser!).
+	boolFlags, err := h.evaluator.EvaluateAll(r.Context(), proj.ID, distinctID, req.Properties)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to evaluate feature flags"})
-		return
+		boolFlags = map[string]bool{}
+	}
+	flagDetails := map[string]any{}
+	if h.v2 != nil && h.v2.flagsV2 != nil && akc.Environment != nil {
+		if bundle, bErr := h.evaluator.LoadEnvBundle(r.Context(), h.v2.flagsV2, akc.Environment.ID); bErr == nil {
+			props := map[string]any{}
+			if h.v2.identity != nil {
+				if p, pErr := h.v2.identity.GetPersonByDistinctID(r.Context(), proj.ID, distinctID); pErr == nil {
+					for k, v := range p.Properties {
+						props[k] = v
+					}
+				}
+			}
+			for k, v := range req.Properties {
+				props[k] = v
+			}
+			cohortIDs := map[string]bool{}
+			if h.v2.identity != nil {
+				for cid, coh := range bundle.Cohorts {
+					if members, cErr := h.v2.identity.EvaluateCohortMembers(r.Context(), proj.ID, coh.Definition); cErr == nil && members[distinctID] {
+						cohortIDs[cid] = true
+					}
+				}
+			}
+			resV2 := flags.EvaluateAllV2(bundle, flags.EvalContext{
+				DistinctID: distinctID,
+				Properties: props,
+				Groups:     req.Groups,
+				CohortIDs:  cohortIDs,
+			}, false)
+			for k, rv := range resV2 {
+				boolFlags[k] = rv.Enabled
+				flagDetails[k] = map[string]any{
+					"enabled": rv.Enabled,
+					"variant": rv.Variant,
+					"value":   rv.Value,
+					"payload": rv.Payload,
+					"version": rv.Version,
+					"type":    rv.FlagType,
+				}
+			}
+		}
+	}
+
+	ps := h.getSettings(r, proj.ID)
+	var sdkConfig map[string]any
+	if ps != nil {
+		sdkConfig = map[string]any{
+			"persistence_mode":    ps.PersistenceMode,
+			"autocapture":         ps.Autocapture,
+			"replay_sample_rate":  ps.ReplaySampleRate,
+			"replay_errors_only":  ps.ReplayErrorsOnly,
+			"mask_text_selectors": ps.MaskTextSelectors,
+			"block_selectors":     ps.BlockSelectors,
+			"capture_console":     ps.CaptureConsole,
+			"capture_network":     ps.CaptureNetwork,
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"flags":          evaluated,
+		"flags":          boolFlags,
+		"flag_details":   flagDetails,
 		"replay_enabled": proj.ReplayEnabled,
+		"sdk_config":     sdkConfig,
 	})
 }
 
@@ -327,15 +402,30 @@ func (h *Handler) HandleReplay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proj, err := h.evaluator.GetProjectByPublicKey(r.Context(), pubKey)
+	akc, err := h.resolveKey(r, payload.APIKey)
 	if err != nil {
 		writePermissiveCORS(w, r, "")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid public_write_key"})
 		return
 	}
+	proj := akc.Project
 
 	if !checkAndWriteCORS(w, r, proj.AllowedDomains) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "origin not in project allowed_domains"})
+		return
+	}
+
+	// Respect ignored IPs & bot filter from project settings.
+	ip := auth.ClientIP(r)
+	ua := r.UserAgent()
+	if ps := h.getSettings(r, proj.ID); ps != nil {
+		if isIgnoredIP(ip, ps.IgnoredIPs) {
+			writeJSON(w, http.StatusAccepted, map[string]any{"status": "ignored_ip", "accepted": 0})
+			return
+		}
+	}
+	if isLikelyBot(ua) {
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "ignored_bot", "accepted": 0})
 		return
 	}
 

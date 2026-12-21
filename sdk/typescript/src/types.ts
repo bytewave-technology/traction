@@ -48,6 +48,22 @@ export interface TractionOptions {
    */
   flagCacheTtlMs?: number;
   /**
+   * Enable zero-latency in-process Local Evaluation using `GET /ingest/flags/definitions`
+   * (requires a secret `sk_...` API key) + real-time SSE streaming (`/ingest/flags/stream`).
+   * @default false
+   */
+  enableLocalEvaluation?: boolean;
+  /**
+   * Polling fallback interval in milliseconds when local evaluation is enabled.
+   * @default 60000
+   */
+  pollIntervalMs?: number;
+  /**
+   * Optional filesystem path (Node.js/Bun/Deno) to persist and reload flag definitions
+   * as an atomic JSON snapshot for instant cold starts and offline resilience.
+   */
+  snapshotPath?: string;
+  /**
    * Disable all network requests (useful in local development or tests).
    * @default false
    */

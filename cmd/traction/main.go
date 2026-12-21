@@ -60,6 +60,24 @@ func main() {
 	srv := server.New(cfg, bundle, flusher, evaluator, meter, billingSvc, webFS)
 	defer srv.Close()
 
+	// Lightweight daily retention pruning goroutine (self-hosted disk hygiene).
+	if cfg.RetentionDays > 0 && bundle.Observability != nil {
+		go func() {
+			t := time.NewTicker(12 * time.Hour)
+			defer t.Stop()
+			for range t.C {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				ev, rep, err := bundle.Observability.PruneExpiredData(ctx, cfg.RetentionDays)
+				cancel()
+				if err != nil {
+					slog.Warn("retention prune error", "err", err)
+				} else if ev > 0 || rep > 0 {
+					slog.Info("retention prune completed", "events_deleted", ev, "replays_deleted", rep)
+				}
+			}
+		}()
+	}
+
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           srv.Handler(),

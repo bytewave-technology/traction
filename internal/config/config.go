@@ -16,6 +16,8 @@ type Config struct {
 	AppEnv                 string // "development" or "production"
 	AppURL                 string
 	ProxyTargetDomain      string
+	RetentionDays          int
+	BackupDir              string
 	StripeSecretKey        string
 	StripeWebhookSecret    string
 	StripePriceProMonthly  string
@@ -38,6 +40,11 @@ func Load() *Config {
 		defaultProxyTarget = u.Hostname()
 	}
 	proxyTarget := strings.TrimSuffix(strings.ToLower(envOrDefault("PROXY_TARGET_DOMAIN", defaultProxyTarget)), ".")
+	retentionDays, _ := strconv.Atoi(envOrDefault("RETENTION_DAYS", "180"))
+	if retentionDays < 0 {
+		retentionDays = 0
+	}
+	backupDir := strings.TrimSpace(os.Getenv("BACKUP_DIR"))
 
 	return &Config{
 		Port:                   port,
@@ -48,6 +55,8 @@ func Load() *Config {
 		AppEnv:                 appEnv,
 		AppURL:                 appURL,
 		ProxyTargetDomain:      proxyTarget,
+		RetentionDays:          retentionDays,
+		BackupDir:              backupDir,
 		StripeSecretKey:        os.Getenv("STRIPE_SECRET_KEY"),
 		StripeWebhookSecret:    os.Getenv("STRIPE_WEBHOOK_SECRET"),
 		StripePriceProMonthly:  os.Getenv("STRIPE_PRICE_PRO_MONTHLY"),

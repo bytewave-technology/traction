@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Clock, PlaySquare, RefreshCw, User } from 'lucide-react';
 import { api, type ReplayItem } from '@/lib/api';
+import { apiV2 } from '@/lib/api_v2';
 import { useApp } from '@/context/AppContext';
 import { formatDurationMs, formatRelativeTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -13,6 +14,7 @@ export function ReplaysPage() {
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<ReplayItem | null>(null);
   const [replayEvents, setReplayEvents] = useState<unknown[]>([]);
+  const [timeline, setTimeline] = useState<{ id: string; event_name: string; pathname: string; properties_json: string; timestamp: string }[]>([]);
   const [loadingPlayer, setLoadingPlayer] = useState(false);
 
   const loadList = useCallback(async () => {
@@ -38,8 +40,12 @@ export function ReplaysPage() {
     setSelected(item);
     setLoadingPlayer(true);
     try {
-      const res = await api.getReplay(currentProject.id, item.id);
+      const [res, tl] = await Promise.all([
+        api.getReplay(currentProject.id, item.id),
+        apiV2.replayTimeline(currentProject.id, item.id).catch(() => ({ timeline: [] })),
+      ]);
       setReplayEvents(res.events || []);
+      setTimeline(tl.timeline || []);
     } finally {
       setLoadingPlayer(false);
     }
@@ -147,7 +153,31 @@ export function ReplaysPage() {
                     Decompressing replay stream...
                   </div>
                 ) : (
-                  <ReplayPlayer events={replayEvents} />
+                  <div className="space-y-4">
+                    <ReplayPlayer events={replayEvents} />
+                    {timeline.length > 0 && (
+                      <div className="rounded-md border border-border bg-background p-3">
+                        <div className="mb-2 text-[10px] font-medium uppercase tracking-wider text-subtle">
+                          Session Timeline & Active Flags ({timeline.length})
+                        </div>
+                        <div className="max-h-48 space-y-1 overflow-y-auto font-mono text-[11px]">
+                          {timeline.map((ev) => (
+                            <div key={ev.id} className="flex items-center justify-between gap-2 rounded bg-surface px-2 py-1">
+                              <span className="truncate">
+                                <span className={ev.event_name === '$feature_flag_called' ? 'text-primary' : 'text-foreground'}>
+                                  {ev.event_name}
+                                </span>{' '}
+                                <span className="text-muted">{ev.pathname}</span>
+                              </span>
+                              <span className="shrink-0 text-[10px] text-subtle">
+                                {new Date(ev.timestamp).toLocaleTimeString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             ) : (

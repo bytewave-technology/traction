@@ -10,6 +10,11 @@ import { FunnelsPage } from '@/pages/FunnelsPage';
 import { RetentionPage } from '@/pages/RetentionPage';
 import { ReplaysPage } from '@/pages/ReplaysPage';
 import { FlagsPage } from '@/pages/FlagsPage';
+import { ExperimentsPage } from '@/pages/ExperimentsPage';
+import { PersonsPage } from '@/pages/PersonsPage';
+import { InsightsPage } from '@/pages/InsightsPage';
+import { ErrorsPage } from '@/pages/ErrorsPage';
+import { SurveysPage } from '@/pages/SurveysPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -48,6 +53,11 @@ function AppRoutes() {
         <Route path="retention" element={<RetentionPage />} />
         <Route path="replays" element={<ReplaysPage />} />
         <Route path="flags" element={<FlagsPage />} />
+        <Route path="experiments" element={<ExperimentsPage />} />
+        <Route path="persons" element={<PersonsPage />} />
+        <Route path="insights" element={<InsightsPage />} />
+        <Route path="errors" element={<ErrorsPage />} />
+        <Route path="surveys" element={<SurveysPage />} />
         <Route path="settings" element={<SettingsPage />} />
       </Route>
 

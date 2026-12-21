@@ -3,37 +3,66 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  Bug,
   Building2,
   ChevronDown,
   Command as CommandIcon,
+  Database,
   Flag,
+  FlaskConical,
   FolderKanban,
   GitBranch,
   Grid3X3,
   LogOut,
+  MessageSquare,
   Moon,
   PlaySquare,
   Plus,
   Settings,
   Sun,
+  Users,
 } from 'lucide-react';
 import { useApp, type DateRange } from '@/context/AppContext';
 import { useTheme } from '@/lib/theme';
 import { BrandLogo } from '@/components/BrandLogo';
 import { CommandMenu } from '@/components/CommandMenu';
+import { GettingStarted } from '@/components/GettingStarted';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
 
-const NAV_ITEMS = [
-  { to: '/app', label: 'Web Analytics', icon: BarChart3, shortcut: ['G', 'W'], end: true },
-  { to: '/app/events', label: 'Events', icon: Activity, shortcut: ['G', 'E'] },
-  { to: '/app/funnels', label: 'Funnels', icon: GitBranch, shortcut: ['G', 'U'] },
-  { to: '/app/retention', label: 'Retention', icon: Grid3X3, shortcut: ['G', 'N'] },
-  { to: '/app/replays', label: 'Session Replays', icon: PlaySquare, shortcut: ['G', 'R'] },
-  { to: '/app/flags', label: 'Feature Flags', icon: Flag, shortcut: ['G', 'F'] },
-  { to: '/app/settings', label: 'Settings & Billing', icon: Settings, shortcut: ['G', 'S'] },
+const NAV_GROUPS = [
+  {
+    label: 'Analytics',
+    items: [
+      { to: '/app', label: 'Overview', icon: BarChart3, shortcut: ['G', 'W'], end: true },
+      { to: '/app/events', label: 'Events', icon: Activity, shortcut: ['G', 'E'] },
+      { to: '/app/insights', label: 'Insights & SQL', icon: Database, shortcut: ['G', 'I'] },
+      { to: '/app/funnels', label: 'Funnels', icon: GitBranch, shortcut: ['G', 'U'] },
+      { to: '/app/retention', label: 'Retention', icon: Grid3X3, shortcut: ['G', 'N'] },
+      { to: '/app/persons', label: 'Persons & Groups', icon: Users, shortcut: ['G', 'P'] },
+    ],
+  },
+  {
+    label: 'Release',
+    items: [
+      { to: '/app/flags', label: 'Feature Flags', icon: Flag, shortcut: ['G', 'F'] },
+      { to: '/app/experiments', label: 'Experiments', icon: FlaskConical, shortcut: ['G', 'X'] },
+    ],
+  },
+  {
+    label: 'Observe',
+    items: [
+      { to: '/app/replays', label: 'Session Replays', icon: PlaySquare, shortcut: ['G', 'R'] },
+      { to: '/app/errors', label: 'Errors', icon: Bug, shortcut: ['G', 'D'] },
+      { to: '/app/surveys', label: 'Surveys & Alerts', icon: MessageSquare, shortcut: ['G', 'V'] },
+    ],
+  },
+  {
+    label: 'System',
+    items: [{ to: '/app/settings', label: 'Settings', icon: Settings, shortcut: ['G', 'S'] }],
+  },
 ];
 
 const RANGES: DateRange[] = ['24h', '7d', '30d', '90d'];
@@ -62,7 +91,6 @@ export function AppLayout() {
   const [creatingOrg, setCreatingOrg] = useState(false);
   const gPressedAt = useRef<number>(0);
 
-  // Linear-style keyboard shortcuts: G+W, G+E, G+F, G+U, G+N, G+R, G+S, and / for search
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -98,10 +126,15 @@ export function AppLayout() {
         const map: Record<string, string> = {
           w: '/app',
           e: '/app/events',
+          i: '/app/insights',
           u: '/app/funnels',
           n: '/app/retention',
+          p: '/app/persons',
           r: '/app/replays',
           f: '/app/flags',
+          x: '/app/experiments',
+          d: '/app/errors',
+          v: '/app/surveys',
           s: '/app/settings',
         };
         if (map[key]) {
@@ -132,13 +165,12 @@ export function AppLayout() {
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-background text-foreground">
-      {/* Sidebar */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-surface">
-        {/* Org & Project Switcher */}
-        <div className="relative border-b border-border p-3">
-          <div className="mb-2.5 flex items-center justify-between px-1">
+      {/* Calm Matte Sidebar */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-sidebar">
+        <div className="relative p-3">
+          <div className="mb-3 flex items-center justify-between px-1">
             <BrandLogo size="sm" />
-            <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-primary">
+            <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-wider text-muted">
               {currentOrg?.plan_tier || 'free'}
             </span>
           </div>
@@ -146,135 +178,139 @@ export function AppLayout() {
           <button
             type="button"
             onClick={() => setSwitcherOpen((o) => !o)}
-            className="flex w-full items-center justify-between rounded-md border border-border bg-surface-elevated px-2.5 py-1.5 text-left transition-colors hover:border-border-strong"
+            className="flex w-full items-center justify-between rounded-xl border border-border bg-surface px-2.5 py-2 text-left shadow-card transition-colors hover:border-border-strong"
           >
             <div className="min-w-0">
               <div className="truncate text-xs font-medium text-foreground">
                 {currentProject?.name || 'Select project'}
               </div>
-              <div className="truncate text-[11px] text-muted">
-                {currentOrg?.name || 'Workspace'}
-              </div>
+              <div className="truncate text-[11px] text-subtle">{currentOrg?.name || 'Workspace'}</div>
             </div>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-subtle" />
           </button>
 
           {switcherOpen && (
             <>
-              <div
-                className="fixed inset-0 z-30"
-                onClick={() => setSwitcherOpen(false)}
-              />
-              <div className="absolute left-3 right-3 top-[102px] z-40 rounded-lg border border-border-strong bg-surface p-1.5 shadow-xl ring-1 ring-black/5 dark:ring-white/5">
-              <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-subtle">
-                Organizations
-              </div>
-              {organizations.map((org) => (
+              <div className="fixed inset-0 z-30" onClick={() => setSwitcherOpen(false)} />
+              <div className="pane-in absolute left-3 right-3 top-[104px] z-40 rounded-xl border border-border-strong bg-surface p-1.5 shadow-card-lg">
+                <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-subtle">
+                  Organizations
+                </div>
+                {organizations.map((org) => (
+                  <button
+                    key={org.id}
+                    type="button"
+                    onClick={() => {
+                      selectOrg(org.id);
+                      setSwitcherOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                      org.id === currentOrg?.id
+                        ? 'bg-secondary text-foreground font-medium'
+                        : 'text-muted hover:bg-secondary/50 hover:text-foreground'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <Building2 className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{org.name}</span>
+                    </span>
+                    <span className="font-mono text-[10px] uppercase text-subtle">{org.role}</span>
+                  </button>
+                ))}
+
+                <div className="my-1 border-t border-border" />
+                <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-subtle">
+                  Projects
+                </div>
+                {projects.map((proj) => (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    onClick={() => {
+                      selectProject(proj.id);
+                      setSwitcherOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                      proj.id === currentProject?.id
+                        ? 'bg-secondary text-foreground font-medium'
+                        : 'text-muted hover:bg-secondary/50 hover:text-foreground'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <FolderKanban className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{proj.name}</span>
+                    </span>
+                  </button>
+                ))}
+
+                <div className="my-1 border-t border-border" />
                 <button
-                  key={org.id}
                   type="button"
                   onClick={() => {
-                    selectOrg(org.id);
                     setSwitcherOpen(false);
+                    setNewOrgOpen(true);
                   }}
-                  className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors ${
-                    org.id === currentOrg?.id
-                      ? 'bg-primary/15 text-foreground font-medium'
-                      : 'text-muted hover:bg-surface-elevated hover:text-foreground'
-                  }`}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-muted hover:bg-secondary/60 hover:text-foreground"
                 >
-                  <span className="flex items-center gap-2 truncate">
-                    <Building2 className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{org.name}</span>
-                  </span>
-                  <span className="font-mono text-[10px] uppercase text-subtle">{org.role}</span>
+                  <Plus className="h-3.5 w-3.5" />
+                  New Organization
                 </button>
-              ))}
-
-              <div className="my-1 border-t border-border" />
-              <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-subtle">
-                Projects
-              </div>
-              {projects.map((proj) => (
-                <button
-                  key={proj.id}
-                  type="button"
-                  onClick={() => {
-                    selectProject(proj.id);
-                    setSwitcherOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors ${
-                    proj.id === currentProject?.id
-                      ? 'bg-primary/15 text-foreground font-medium'
-                      : 'text-muted hover:bg-surface-elevated hover:text-foreground'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 truncate">
-                    <FolderKanban className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{proj.name}</span>
-                  </span>
-                </button>
-              ))}
-
-              <div className="my-1 border-t border-border" />
-              <button
-                type="button"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  setNewOrgOpen(true);
-                }}
-                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-muted hover:bg-surface-elevated hover:text-foreground"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New Organization
-              </button>
               </div>
             </>
           )}
         </div>
 
         {/* Cmd+K Search Trigger */}
-        <div className="px-3 pt-3">
+        <div className="px-3 pb-2">
           <button
             type="button"
             onClick={() => setCommandOpen(true)}
-            className="flex w-full items-center justify-between rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-muted transition-colors hover:border-border-strong hover:text-foreground"
+            className="flex w-full items-center justify-between rounded-lg border border-border/80 bg-surface/60 px-2.5 py-1.5 text-xs text-subtle transition-colors hover:border-border-strong hover:text-foreground"
           >
             <span className="flex items-center gap-2">
               <CommandIcon className="h-3 w-3" />
-              Command menu...
+              Search or jump...
             </span>
             <span className="kbd-badge">⌘K</span>
           </button>
         </div>
 
-        {/* Navigation */}
-        <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-3">
-          {NAV_ITEMS.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                `group flex items-center justify-between rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
-                  isActive
-                    ? 'bg-surface-elevated text-foreground border border-border'
-                    : 'text-muted hover:bg-surface-elevated/60 hover:text-foreground border border-transparent'
-                }`
-              }
-            >
-              <span className="flex items-center gap-2.5">
-                <item.icon className="h-3.5 w-3.5 shrink-0" />
-                {item.label}
-              </span>
-              <span className="hidden items-center gap-0.5 opacity-60 group-hover:opacity-100 sm:flex">
-                {item.shortcut.map((k) => (
-                  <span key={k} className="kbd-badge">
-                    {k}
-                  </span>
+        {/* Calm Grouped Navigation */}
+        <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label}>
+              <div className="mb-1 px-2.5 text-[10px] font-medium uppercase tracking-wider text-subtle/80">
+                {group.label}
+              </div>
+              <div className="space-y-0.5">
+                {group.items.map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.end}
+                    className={({ isActive }) =>
+                      `group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all duration-150 ${
+                        isActive
+                          ? 'bg-surface text-foreground font-medium shadow-pill'
+                          : 'text-muted hover:bg-surface/50 hover:text-foreground'
+                      }`
+                    }
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <item.icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                      {item.label}
+                    </span>
+                    <span className="hidden items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-75 sm:flex">
+                      {item.shortcut.map((k) => (
+                        <span key={k} className="kbd-badge">
+                          {k}
+                        </span>
+                      ))}
+                    </span>
+                  </NavLink>
                 ))}
-              </span>
-            </NavLink>
+              </div>
+            </div>
           ))}
         </nav>
 
@@ -283,9 +319,9 @@ export function AppLayout() {
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="truncate text-xs font-medium text-foreground">{user?.name}</div>
-              <div className="truncate text-[11px] text-muted">{user?.email}</div>
+              <div className="truncate text-[11px] text-subtle">{user?.email}</div>
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
               <Button
                 variant="ghost"
                 size="icon"
@@ -310,29 +346,31 @@ export function AppLayout() {
         </div>
       </aside>
 
-      {/* Main Content */}
-      <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
-        {/* Top Bar */}
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/80 backdrop-blur-md px-5">
-          <div className="flex items-center gap-2 text-xs text-muted">
-            <span className="font-medium text-foreground">{currentOrg?.name}</span>
-            <span>/</span>
-            <span className="font-mono text-foreground">{currentProject?.name}</span>
+      {/* Main Content Area with Progressive Blur Header */}
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="relative z-20 flex h-14 shrink-0 items-center justify-between px-6">
+          {/* Open Analytics–inspired 3-layer progressive blur fade */}
+          <div className="header-blur-stack" aria-hidden="true">
+            <div className="header-blur-layer-1" />
+            <div className="header-blur-layer-2" />
+            <div className="header-blur-layer-3" />
           </div>
 
-          <div className="flex items-center gap-3">
-            {/* Global Period Filter */}
-            <div className="flex items-center rounded-md border border-border bg-background p-0.5">
+          <div className="relative flex items-center gap-2 text-xs text-subtle">
+            <span className="font-medium text-foreground/90">{currentOrg?.name}</span>
+            <span aria-hidden="true" className="h-3.5 w-px rotate-12 bg-border-strong" />
+            <span className="font-mono text-[11.5px] text-muted">{currentProject?.name}</span>
+          </div>
+
+          <div className="relative flex items-center gap-2.5">
+            <GettingStarted />
+            <div className="seg-group">
               {RANGES.map((r) => (
                 <button
                   key={r}
                   type="button"
                   onClick={() => setRange(r)}
-                  className={`rounded px-2.5 py-1 font-mono text-[11px] font-medium transition-colors ${
-                    range === r
-                      ? 'bg-surface-elevated text-foreground border border-border'
-                      : 'text-muted hover:text-foreground border border-transparent'
-                  }`}
+                  className={`seg-pill font-mono ${range === r ? 'seg-pill-active' : 'seg-pill-idle'}`}
                 >
                   {r}
                 </button>
@@ -341,7 +379,7 @@ export function AppLayout() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-6">
+        <main className="flex-1 overflow-y-auto px-6 pb-10 pt-2">
           <div className="mx-auto max-w-6xl">
             <Outlet />
           </div>
@@ -355,7 +393,7 @@ export function AppLayout() {
           <DialogHeader>
             <DialogTitle>Create Organization</DialogTitle>
             <DialogDescription>
-              Isolated multitenant workspace with its own projects, team members, and billing quota.
+              Isolated workspace with its own projects, environments, and team members.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateOrg} className="space-y-4">

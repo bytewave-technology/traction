@@ -8,12 +8,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowDownRight, ArrowUpRight, RefreshCw } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Info, RefreshCw } from 'lucide-react';
 import { api, type BreakdownItem, type WebAnalyticsReport } from '@/lib/api';
 import { useApp } from '@/context/AppContext';
 import { formatChartLabel, formatDuration, formatNumber } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/badge';
+import { SkeletonBar, SkeletonReveal } from '@/components/ui/skeleton-reveal';
 import { InstallSnippet } from '@/components/InstallSnippet';
 
 export function WebAnalyticsPage() {
@@ -48,12 +49,12 @@ export function WebAnalyticsPage() {
   }));
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-base font-semibold tracking-tight text-foreground">Web Analytics</h1>
-          <p className="text-xs text-muted">
-            Cookieless traffic overview for <span className="font-mono text-foreground">{currentProject.name}</span>.
+          <h1 className="text-xl font-normal tracking-tight text-foreground">Overview</h1>
+          <p className="mt-0.5 text-xs text-muted">
+            Cookieless traffic &amp; engagement for <span className="font-mono text-foreground/85">{currentProject.name}</span>.
           </p>
         </div>
         <Button variant="secondary" size="sm" onClick={load} disabled={loading}>
@@ -64,10 +65,10 @@ export function WebAnalyticsPage() {
 
       {/* Onboarding Quick Setup when project has zero events */}
       {!loading && kpis && kpis.total_events === 0 && (
-        <Card className="p-5 border-primary/30 bg-surface-elevated/60">
-          <h2 className="text-xs font-semibold text-foreground">No events ingested yet</h2>
-          <p className="mt-1 mb-3 text-xs text-muted">
-            Install the embedded SDK in your application or send a test event to verify your pipeline.
+        <Card className="skel-in p-5">
+          <h2 className="text-sm font-medium text-foreground">Awaiting your first event</h2>
+          <p className="mt-1 mb-4 text-xs text-muted">
+            Drop the snippet into your app, copy the prompt for your coding agent, or send a synthetic test event right now.
           </p>
           <InstallSnippet
             projectId={currentProject.id}
@@ -77,51 +78,51 @@ export function WebAnalyticsPage() {
         </Card>
       )}
 
-      {/* KPI Row */}
+      {/* Calm KPI Row with fixed-height SkeletonReveal (zero vertical jump) */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <KPICard
-          label="Unique Visitors"
-          value={kpis ? formatNumber(kpis.unique_visitors) : '—'}
+          label="Visitors"
+          info="Unique people seen in this range (daily cookieless hash or merged person_id)."
+          value={kpis ? formatNumber(kpis.unique_visitors) : null}
           delta={kpis?.visitors_delta_pct}
         />
         <KPICard
           label="Pageviews"
-          value={kpis ? formatNumber(kpis.pageviews) : '—'}
+          info="Total page loads and SPA route transitions."
+          value={kpis ? formatNumber(kpis.pageviews) : null}
           delta={kpis?.pageviews_delta_pct}
         />
         <KPICard
-          label="Bounce Rate"
-          value={kpis ? `${kpis.bounce_rate.toFixed(1)}%` : '—'}
+          label="Bounce rate"
+          info="Share of single-pageview sessions with no further interaction."
+          value={kpis ? `${kpis.bounce_rate.toFixed(1)}%` : null}
           delta={kpis?.bounce_rate_delta_pct}
           invertDelta
           deltaSuffix="pp"
         />
         <KPICard
-          label="Avg Session"
-          value={kpis ? formatDuration(kpis.avg_session_seconds) : '—'}
+          label="Avg. visit"
+          info="Average duration between first and last event in a session."
+          value={kpis ? formatDuration(kpis.avg_session_seconds) : null}
         />
       </div>
 
-      {/* Timeseries Chart */}
+      {/* Timeseries Chart Card */}
       <Card className="p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-xs font-semibold text-foreground">Traffic Over Time</h2>
-            <p className="text-[11px] text-muted">
-              {range === '24h' ? 'Hourly granularity' : 'Daily granularity'} • UTC
+            <h2 className="text-sm font-medium text-foreground">Traffic</h2>
+            <p className="text-[11px] text-subtle">
+              {range === '24h' ? 'Hourly granularity' : 'Daily granularity'} · UTC
             </p>
           </div>
-          <div className="flex items-center rounded-md border border-border bg-background p-0.5">
+          <div className="seg-group">
             {(['visitors', 'pageviews', 'events'] as const).map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => setMetric(m)}
-                className={`rounded px-2.5 py-1 text-[11px] font-medium capitalize transition-colors ${
-                  metric === m
-                    ? 'bg-surface-elevated text-foreground border border-border'
-                    : 'text-muted hover:text-foreground border border-transparent'
-                }`}
+                className={`seg-pill capitalize ${metric === m ? 'seg-pill-active' : 'seg-pill-idle'}`}
               >
                 {m}
               </button>
@@ -129,59 +130,67 @@ export function WebAnalyticsPage() {
           </div>
         </div>
 
-        <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={chartData} margin={{ top: 6, right: 8, left: -16, bottom: 0 }}>
-              <defs>
-                <linearGradient id="tractionArea" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#4A7BFF" stopOpacity={0.28} />
-                  <stop offset="95%" stopColor="#4A7BFF" stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" vertical={false} />
-              <XAxis
-                dataKey="label"
-                tick={{ fontSize: 11, fill: '#9398A2' }}
-                axisLine={false}
-                tickLine={false}
-                minTickGap={24}
-              />
-              <YAxis
-                tick={{ fontSize: 11, fill: '#9398A2' }}
-                axisLine={false}
-                tickLine={false}
-                allowDecimals={false}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: '#0F1012',
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  borderRadius: '8px',
-                  fontSize: '12px',
-                  color: '#F2F3F5',
-                }}
-              />
-              <Area
-                type="monotone"
-                dataKey={metric}
-                stroke="#4A7BFF"
-                strokeWidth={1.75}
-                fill="url(#tractionArea)"
-                activeDot={{ r: 4, fill: '#4A7BFF', stroke: '#08090A', strokeWidth: 2 }}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
+        <SkeletonReveal
+          ready={!loading && Boolean(report)}
+          skeleton={<div className="h-64 w-full rounded-lg bg-secondary/40" />}
+        >
+          <div className="h-64 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="oaArea" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--primary)" stopOpacity={0.22} />
+                    <stop offset="100%" stopColor="var(--primary)" stopOpacity={0.0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="2 4" stroke="var(--border)" vertical={false} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: 'rgb(var(--fg-subtle-rgb))' }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={26}
+                />
+                <YAxis
+                  tick={{ fontSize: 11, fill: 'rgb(var(--fg-subtle-rgb))' }}
+                  axisLine={false}
+                  tickLine={false}
+                  allowDecimals={false}
+                />
+                <Tooltip
+                  cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1, strokeDasharray: '3 3' }}
+                  contentStyle={{
+                    backgroundColor: 'rgba(25, 25, 25, 0.88)',
+                    backdropFilter: 'blur(8px)',
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    borderRadius: '10px',
+                    fontSize: '12px',
+                    color: '#ededed',
+                    boxShadow: '0 8px 24px rgba(0,0,0,0.25)',
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey={metric}
+                  stroke="var(--primary)"
+                  strokeWidth={1.75}
+                  fill="url(#oaArea)"
+                  activeDot={{ r: 4, fill: 'var(--primary)', stroke: 'var(--surface)', strokeWidth: 2 }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </SkeletonReveal>
       </Card>
 
       {/* Breakdowns Grid */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <BreakdownCard title="Top Pages" items={report?.top_pages || []} mono />
-        <BreakdownCard title="Top Referrers" items={report?.referrers || []} />
-        <BreakdownCard title="UTM Sources" items={report?.utm_sources || []} mono />
+        <BreakdownCard title="Pages" items={report?.top_pages || []} loading={loading} mono />
+        <BreakdownCard title="Referrers" items={report?.referrers || []} loading={loading} />
+        <BreakdownCard title="UTM sources" items={report?.utm_sources || []} loading={loading} mono />
         <div className="grid gap-4 sm:grid-cols-2">
-          <BreakdownCard title="Devices" items={report?.devices || []} />
-          <BreakdownCard title="Browsers" items={report?.browsers || []} />
+          <BreakdownCard title="Devices" items={report?.devices || []} loading={loading} />
+          <BreakdownCard title="Browsers" items={report?.browsers || []} loading={loading} />
         </div>
       </div>
     </div>
@@ -190,13 +199,15 @@ export function WebAnalyticsPage() {
 
 function KPICard({
   label,
+  info,
   value,
   delta,
   invertDelta,
   deltaSuffix = '%',
 }: {
   label: string;
-  value: string;
+  info: string;
+  value: string | null;
   delta?: number;
   invertDelta?: boolean;
   deltaSuffix?: string;
@@ -206,27 +217,33 @@ function KPICard({
 
   return (
     <Card className="p-4">
-      <div className="text-[11px] font-medium text-muted">{label}</div>
-      <div className="mt-2 flex items-baseline justify-between gap-2">
-        <div className="font-mono text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-          {value}
-        </div>
-        {hasDelta && (
-          <span
-            className={`inline-flex items-center gap-0.5 font-mono text-[11px] tabular-nums ${
-              delta === 0 ? 'text-muted' : isGood ? 'text-positive' : 'text-negative'
-            }`}
-          >
-            {delta > 0 ? (
-              <ArrowUpRight className="h-3 w-3" />
-            ) : delta < 0 ? (
-              <ArrowDownRight className="h-3 w-3" />
-            ) : null}
-            {delta > 0 ? `+${delta.toFixed(1)}` : delta.toFixed(1)}
-            {deltaSuffix}
-          </span>
-        )}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-muted">{label}</span>
+        <span title={info} className="cursor-help text-subtle/70 hover:text-muted">
+          <Info className="h-3.5 w-3.5" />
+        </span>
       </div>
+      <SkeletonReveal
+        ready={value !== null}
+        skeleton={<SkeletonBar className="mt-2.5 h-8 w-20" />}
+      >
+        <div className="mt-2 flex items-baseline justify-between gap-2">
+          <div className="text-[28px] font-normal leading-none tracking-tight text-foreground tabular-nums">
+            {value}
+          </div>
+          {hasDelta && (
+            <span
+              className={`inline-flex items-center gap-0.5 font-mono text-[11px] tabular-nums ${
+                delta === 0 ? 'text-subtle' : isGood ? 'text-positive' : 'text-negative'
+              }`}
+            >
+              {delta > 0 ? <ArrowUpRight className="h-3 w-3" /> : delta < 0 ? <ArrowDownRight className="h-3 w-3" /> : null}
+              {delta > 0 ? `+${delta.toFixed(1)}` : delta.toFixed(1)}
+              {deltaSuffix}
+            </span>
+          )}
+        </div>
+      </SkeletonReveal>
     </Card>
   );
 }
@@ -234,43 +251,63 @@ function KPICard({
 function BreakdownCard({
   title,
   items,
+  loading,
   mono,
 }: {
   title: string;
   items: BreakdownItem[];
+  loading: boolean;
   mono?: boolean;
 }) {
   const max = items.reduce((m, it) => Math.max(m, it.count), 1);
 
   return (
-    <Card className="p-4">
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-xs font-semibold text-foreground">{title}</h3>
-        <span className="font-mono text-[10px] uppercase text-subtle">Count</span>
+    <Card className="overflow-hidden">
+      <div className="flex items-center justify-between px-4 pt-4 pb-2.5">
+        <h3 className="text-[13px] font-medium text-foreground">{title}</h3>
+        <span className="font-mono text-[10px] uppercase tracking-wide text-subtle">Count</span>
       </div>
-      {items.length === 0 ? (
-        <div className="py-8 text-center text-xs text-subtle">No data for this period</div>
-      ) : (
-        <div className="space-y-1.5">
-          {items.map((it) => (
-            <div key={it.name} className="relative overflow-hidden rounded px-2 py-1.5">
-              <div
-                className="pointer-events-none absolute inset-y-0 left-0 rounded bg-primary/10"
-                style={{ width: `${Math.max(4, (it.count / max) * 100)}%` }}
-              />
-              <div className="relative flex items-center justify-between gap-3 text-xs">
-                <span className={`truncate text-foreground ${mono ? 'font-mono text-[11px]' : ''}`}>
-                  {it.name}
-                </span>
-                <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums">
-                  {formatNumber(it.count)}{' '}
-                  <span className="text-subtle">({it.percentage.toFixed(0)}%)</span>
-                </span>
+      <SkeletonReveal
+        ready={!loading}
+        className="px-2 pb-3"
+        skeleton={
+          <div className="space-y-2 px-2 py-1">
+            {[72, 58, 46, 34].map((w) => (
+              <div key={w} className="flex items-center justify-between gap-4 py-1">
+                <SkeletonBar className="h-3" />
+                <SkeletonBar className="h-3 w-10 shrink-0" />
               </div>
-            </div>
-          ))}
-        </div>
-      )}
+            ))}
+          </div>
+        }
+      >
+        {items.length === 0 ? (
+          <div className="px-2 py-8 text-center text-xs text-subtle">No data for this period</div>
+        ) : (
+          <ul className="space-y-0.5">
+            {items.map((it) => (
+              <li
+                key={it.name}
+                className="group relative overflow-hidden rounded-lg px-2.5 py-1.5 transition-colors hover:bg-secondary/50"
+              >
+                <div
+                  className="pointer-events-none absolute inset-y-0 left-0 rounded-lg bg-primary/10 transition-all duration-300"
+                  style={{ width: `${Math.max(3, (it.count / max) * 100)}%` }}
+                />
+                <div className="relative flex items-center justify-between gap-3 text-xs">
+                  <span className={`truncate text-foreground/90 ${mono ? 'font-mono text-[11px]' : ''}`}>
+                    {it.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums">
+                    {formatNumber(it.count)}{' '}
+                    <span className="text-subtle">{it.percentage.toFixed(0)}%</span>
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </SkeletonReveal>
     </Card>
   );
 }

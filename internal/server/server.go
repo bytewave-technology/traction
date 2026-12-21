@@ -20,6 +20,7 @@ import (
 	"github.com/traction-analytics/traction/internal/proxy"
 	"github.com/traction-analytics/traction/internal/sdk"
 	"github.com/traction-analytics/traction/internal/store"
+	"github.com/traction-analytics/traction/internal/webhooks"
 )
 
 type ctxKey string
@@ -31,6 +32,9 @@ type Server struct {
 	bundle      *store.Bundle
 	flusher     *ingest.BatchFlusher
 	evaluator   *flags.Evaluator
+	streamHub   *flags.StreamHub
+	scheduler   *flags.Scheduler
+	webhooks    *webhooks.Dispatcher
 	meter       *metering.Meter
 	proxyMgr    *proxy.Manager
 	ingestH     *ingest.Handler
@@ -49,14 +53,24 @@ func New(
 	billingSvc *billing.Service,
 	webFS fs.FS,
 ) *Server {
+	hub := flags.NewStreamHub()
+	wh := webhooks.NewDispatcher(bundle.Observability)
+	ingestH := ingest.NewHandler(bundle.Meta, bundle.Replays, flusher, evaluator, meter)
+	ingestH.AttachV2(bundle, hub, wh)
+	sched := flags.NewScheduler(bundle.FlagsV2, hub, time.Minute)
+	sched.Start()
+
 	s := &Server{
 		cfg:         cfg,
 		bundle:      bundle,
 		flusher:     flusher,
 		evaluator:   evaluator,
+		streamHub:   hub,
+		scheduler:   sched,
+		webhooks:    wh,
 		meter:       meter,
 		proxyMgr:    proxy.NewManager(bundle.Meta),
-		ingestH:     ingest.NewHandler(bundle.Meta, bundle.Replays, flusher, evaluator, meter),
+		ingestH:     ingestH,
 		billingSvc:  billingSvc,
 		authLimiter: auth.NewRateLimiter(30, 15),
 		webFS:       webFS,
@@ -71,6 +85,9 @@ func (s *Server) ProxyManager() *proxy.Manager {
 }
 
 func (s *Server) Close() {
+	if s.scheduler != nil {
+		s.scheduler.Stop()
+	}
 	s.authLimiter.Close()
 }
 
@@ -80,15 +97,22 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) proxyHostGuard(next http.Handler) http.Handler {
 	allowedProxyPaths := map[string]bool{
-		"/sdk.js":       true,
-		"/t.js":         true,
-		"/ingest/batch": true,
-		"/ingest/flags": true,
-		"/ingest/replay": true,
-		"/e":            true,
-		"/f":            true,
-		"/r":            true,
-		"/healthz":      true,
+		"/sdk.js":                  true,
+		"/t.js":                    true,
+		"/rrweb.js":                true,
+		"/r.js":                    true,
+		"/ingest/batch":            true,
+		"/ingest/flags":            true,
+		"/ingest/flags/definitions": true,
+		"/ingest/flags/stream":     true,
+		"/ingest/replay":           true,
+		"/ingest/error":            true,
+		"/ingest/surveys":          true,
+		"/ingest/survey":           true,
+		"/e":                       true,
+		"/f":                       true,
+		"/r":                       true,
+		"/healthz":                 true,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p := s.proxyMgr.LookupHost(r.Context(), r.Host); p != nil {
@@ -106,7 +130,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Ingestion and SDK endpoints have their own CORS headers and may be loaded cross-origin.
 		p := r.URL.Path
-		isPublicIngest := strings.HasPrefix(p, "/ingest/") || p == "/sdk.js" || p == "/t.js" || p == "/e" || p == "/f" || p == "/r"
+		isPublicIngest := strings.HasPrefix(p, "/ingest/") || p == "/sdk.js" || p == "/t.js" || p == "/rrweb.js" || p == "/r.js" || p == "/e" || p == "/f" || p == "/r"
 		if !isPublicIngest {
 			w.Header().Set("X-Frame-Options", "DENY")
 		}
@@ -120,11 +144,13 @@ func (s *Server) registerRoutes() {
 	// Health check
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 
-	// Embedded JS SDK (standard + adblock-resilient short alias)
+	// Embedded JS SDK & self-hosted rrweb (standard + adblock-resilient short aliases)
 	s.mux.HandleFunc("GET /sdk.js", sdk.ServeHTTP)
 	s.mux.HandleFunc("GET /t.js", sdk.ServeHTTP)
+	s.mux.HandleFunc("GET /rrweb.js", sdk.ServeRRWeb)
+	s.mux.HandleFunc("GET /r.js", sdk.ServeRRWeb)
 
-	// Public high-performance ingestion & flag evaluation (standard + short proxy aliases)
+	// Public high-performance ingestion, flag evaluation, SSE streaming, errors & surveys
 	s.mux.HandleFunc("POST /ingest/batch", s.ingestH.HandleBatch)
 	s.mux.HandleFunc("OPTIONS /ingest/batch", s.ingestH.HandleBatch)
 	s.mux.HandleFunc("POST /e", s.ingestH.HandleBatch)
@@ -134,11 +160,23 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("OPTIONS /ingest/flags", s.ingestH.HandleFlags)
 	s.mux.HandleFunc("POST /f", s.ingestH.HandleFlags)
 	s.mux.HandleFunc("OPTIONS /f", s.ingestH.HandleFlags)
+	s.mux.HandleFunc("GET /ingest/flags/definitions", s.ingestH.HandleFlagDefinitions)
+	s.mux.HandleFunc("OPTIONS /ingest/flags/definitions", s.ingestH.HandleFlagDefinitions)
+	s.mux.HandleFunc("GET /ingest/flags/stream", s.ingestH.HandleFlagStream)
+	s.mux.HandleFunc("OPTIONS /ingest/flags/stream", s.ingestH.HandleFlagStream)
 
 	s.mux.HandleFunc("POST /ingest/replay", s.ingestH.HandleReplay)
 	s.mux.HandleFunc("OPTIONS /ingest/replay", s.ingestH.HandleReplay)
 	s.mux.HandleFunc("POST /r", s.ingestH.HandleReplay)
 	s.mux.HandleFunc("OPTIONS /r", s.ingestH.HandleReplay)
+
+	s.mux.HandleFunc("POST /ingest/error", s.ingestH.HandleErrorIngest)
+	s.mux.HandleFunc("OPTIONS /ingest/error", s.ingestH.HandleErrorIngest)
+	s.mux.HandleFunc("GET /ingest/surveys", s.ingestH.HandleActiveSurveys)
+	s.mux.HandleFunc("OPTIONS /ingest/surveys", s.ingestH.HandleActiveSurveys)
+	s.mux.HandleFunc("POST /ingest/survey", s.ingestH.HandleSurveyResponse)
+	s.mux.HandleFunc("OPTIONS /ingest/survey", s.ingestH.HandleSurveyResponse)
+	s.mux.HandleFunc("POST /api/sourcemaps/upload", s.handleUploadSourceMap)
 
 	// Stripe webhook (raw body, verified via Stripe-Signature)
 	s.mux.HandleFunc("POST /api/webhooks/stripe", s.billingSvc.HandleWebhook)
@@ -187,11 +225,95 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/projects/{projectId}/replays", s.requireAuth(s.handleListReplays))
 	s.mux.HandleFunc("GET /api/projects/{projectId}/replays/{replayId}", s.requireAuth(s.handleGetReplay))
 
-	// Feature Flags
+	// Feature Flags (legacy v1)
 	s.mux.HandleFunc("GET /api/projects/{projectId}/flags", s.requireAuth(s.handleListFlags))
 	s.mux.HandleFunc("POST /api/projects/{projectId}/flags", s.requireAuth(s.handleCreateFlag))
 	s.mux.HandleFunc("PATCH /api/projects/{projectId}/flags/{flagId}", s.requireAuth(s.handleUpdateFlag))
 	s.mux.HandleFunc("DELETE /api/projects/{projectId}/flags/{flagId}", s.requireAuth(s.handleDeleteFlag))
+
+	// Phase 0: Identity, Persons, Groups, Cohorts & Project Settings
+	s.mux.HandleFunc("GET /api/projects/{projectId}/persons", s.requireAuth(s.handleListPersons))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/persons/{personId}", s.requireAuth(s.handleGetPerson))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/groups", s.requireAuth(s.handleListGroups))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/groups", s.requireAuth(s.handleUpsertGroup))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/cohorts", s.requireAuth(s.handleListCohorts))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/cohorts", s.requireAuth(s.handleCreateCohort))
+	s.mux.HandleFunc("PATCH /api/projects/{projectId}/cohorts/{cohortId}", s.requireAuth(s.handleUpdateCohort))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/cohorts/{cohortId}", s.requireAuth(s.handleDeleteCohort))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/settings", s.requireAuth(s.handleGetProjectSettings))
+	s.mux.HandleFunc("PUT /api/projects/{projectId}/settings", s.requireAuth(s.handleUpdateProjectSettings))
+
+	// Phase 1: Environments, Feature Flags Pro (v2), Revisions, Playground & Segments
+	s.mux.HandleFunc("GET /api/projects/{projectId}/environments", s.requireAuth(s.handleListEnvironments))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/environments", s.requireAuth(s.handleCreateEnvironment))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/environments/{envId}/rotate-keys", s.requireAuth(s.handleRotateEnvKeys))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/v2/flags", s.requireAuth(s.handleListFlagsV2))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/v2/flags", s.requireAuth(s.handleCreateFlagV2))
+	s.mux.HandleFunc("PATCH /api/projects/{projectId}/v2/flags/{flagId}", s.requireAuth(s.handleUpdateFlagMetaV2))
+	s.mux.HandleFunc("PUT /api/projects/{projectId}/v2/flags/{flagId}/environments/{envId}", s.requireAuth(s.handleUpdateFlagConfigV2))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/v2/flags/{flagId}/copy-config", s.requireAuth(s.handleCopyFlagConfigV2))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/v2/flags/{flagId}/archive", s.requireAuth(s.handleArchiveFlagV2))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/v2/flags/{flagId}", s.requireAuth(s.handleDeleteFlagV2))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/v2/flags/{flagId}/environments/{envId}/revisions", s.requireAuth(s.handleListFlagRevisions))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/v2/flags/{flagId}/environments/{envId}/rollback", s.requireAuth(s.handleRollbackFlagConfigV2))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/v2/flags/playground", s.requireAuth(s.handleFlagPlayground))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/segments", s.requireAuth(s.handleListSegments))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/segments", s.requireAuth(s.handleCreateSegment))
+	s.mux.HandleFunc("PATCH /api/projects/{projectId}/segments/{segmentId}", s.requireAuth(s.handleUpdateSegment))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/segments/{segmentId}", s.requireAuth(s.handleDeleteSegment))
+
+	// Phase 2: Experiments, Namespaces, Metrics & Power Calculator
+	s.mux.HandleFunc("GET /api/projects/{projectId}/namespaces", s.requireAuth(s.handleListNamespaces))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/namespaces", s.requireAuth(s.handleCreateNamespace))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/namespaces/{namespaceId}", s.requireAuth(s.handleDeleteNamespace))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/metrics", s.requireAuth(s.handleListMetrics))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/metrics", s.requireAuth(s.handleCreateMetric))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/metrics/{metricId}", s.requireAuth(s.handleDeleteMetric))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/experiments/power", s.requireAuth(s.handlePowerCalculator))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/experiments", s.requireAuth(s.handleListExperiments))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/experiments", s.requireAuth(s.handleCreateExperiment))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/experiments/{experimentId}/{action}", s.requireAuth(s.handleUpdateExperimentAction))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/experiments/{experimentId}/results", s.requireAuth(s.handleExperimentResults))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/experiments/{experimentId}", s.requireAuth(s.handleDeleteExperiment))
+
+	// Phase 3: Actions, Event Dictionary, Dashboards, Insights, Analytics v2 & SQL Explorer
+	s.mux.HandleFunc("GET /api/projects/{projectId}/actions", s.requireAuth(s.handleListActions))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/actions", s.requireAuth(s.handleCreateAction))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/actions/{actionId}", s.requireAuth(s.handleDeleteAction))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/events/meta", s.requireAuth(s.handleListEventMeta))
+	s.mux.HandleFunc("PUT /api/projects/{projectId}/events/meta", s.requireAuth(s.handleUpsertEventMeta))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/dashboards", s.requireAuth(s.handleListDashboards))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/dashboards/{dashboardId}", s.requireAuth(s.handleGetDashboard))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/dashboards", s.requireAuth(s.handleCreateDashboard))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/dashboards/{dashboardId}", s.requireAuth(s.handleDeleteDashboard))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/insights", s.requireAuth(s.handleListInsights))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/insights", s.requireAuth(s.handleCreateInsight))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/insights/{insightId}", s.requireAuth(s.handleDeleteInsight))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/analytics/funnel/v2", s.requireAuth(s.handleFunnelV2))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/analytics/retention/v2", s.requireAuth(s.handleRetentionV2))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/analytics/trends", s.requireAuth(s.handleTrends))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/analytics/paths", s.requireAuth(s.handlePaths))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/analytics/stickiness", s.requireAuth(s.handleStickiness))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/sql", s.requireAuth(s.handleSQLQuery))
+
+	// Phase 4 & 5: Error Tracking, Source Maps, Replay Timeline, Surveys, Webhooks & Maintenance
+	s.mux.HandleFunc("GET /api/projects/{projectId}/errors", s.requireAuth(s.handleListErrorIssues))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/errors/{issueId}", s.requireAuth(s.handleGetErrorIssue))
+	s.mux.HandleFunc("PATCH /api/projects/{projectId}/errors/{issueId}", s.requireAuth(s.handleUpdateErrorIssueStatus))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/sourcemaps", s.requireAuth(s.handleListSourceMaps))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/sourcemaps", s.requireAuth(s.handleUploadSourceMap))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/replays/{replayId}/timeline", s.requireAuth(s.handleReplayTimeline))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/surveys", s.requireAuth(s.handleListSurveys))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/surveys", s.requireAuth(s.handleCreateSurvey))
+	s.mux.HandleFunc("PATCH /api/projects/{projectId}/surveys/{surveyId}", s.requireAuth(s.handleUpdateSurvey))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/surveys/{surveyId}", s.requireAuth(s.handleDeleteSurvey))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/surveys/{surveyId}/responses", s.requireAuth(s.handleListSurveyResponses))
+	s.mux.HandleFunc("GET /api/projects/{projectId}/webhooks", s.requireAuth(s.handleListWebhooks))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/webhooks", s.requireAuth(s.handleCreateWebhook))
+	s.mux.HandleFunc("DELETE /api/projects/{projectId}/webhooks/{webhookId}", s.requireAuth(s.handleDeleteWebhook))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/webhooks/{webhookId}/test", s.requireAuth(s.handleTestWebhook))
+	s.mux.HandleFunc("POST /api/orgs/{orgId}/maintenance/backup", s.requireAuth(s.handleBackupNow))
+	s.mux.HandleFunc("POST /api/orgs/{orgId}/maintenance/prune", s.requireAuth(s.handlePruneNow))
 
 	// Frontend SPA (served from embedded Vite dist/)
 	s.mux.HandleFunc("/", s.handleSPA)

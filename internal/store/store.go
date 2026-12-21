@@ -380,9 +380,14 @@ type ReplayStore interface {
 
 // Bundle combines all pluggable storage interfaces plus lifecycle helpers.
 type Bundle struct {
-	Meta    MetadataStore
-	Events  EventStore
-	Replays ReplayStore
-	Ping    func(ctx context.Context) error
-	Close   func() error
+	Meta          MetadataStore
+	Events        EventStore
+	Replays       ReplayStore
+	Identity      IdentityStore
+	FlagsV2       FlagsV2Store
+	Experiments   ExperimentStore
+	AnalyticsV2   AnalyticsV2Store
+	Observability ObservabilityStore
+	Ping          func(ctx context.Context) error
+	Close         func() error
 }

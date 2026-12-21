@@ -283,15 +283,37 @@ func (s *SQLiteStore) RemoveOrganizationMember(ctx context.Context, orgID, userI
 // --- Projects ---
 
 func (s *SQLiteStore) CreateProject(ctx context.Context, p *store.Project) error {
+	nowMs := p.CreatedAt.UTC().UnixMilli()
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO projects (id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.OrganizationID, p.Name, p.PublicWriteKey, p.SecretAPIKey, boolToInt(p.ReplayEnabled), p.AllowedDomains, p.CreatedAt.UTC().UnixMilli(),
+		p.ID, p.OrganizationID, p.Name, p.PublicWriteKey, p.SecretAPIKey, boolToInt(p.ReplayEnabled), p.AllowedDomains, nowMs,
 	)
 	if isUniqueConstraintErr(err) {
 		return store.ErrConflict
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Seed default environments (production shares the project's primary keys for compatibility).
+	defaults := []struct {
+		key, name string
+		isDef     int
+		order     int
+		pub, sec  string
+	}{
+		{"production", "Production", 1, 0, p.PublicWriteKey, p.SecretAPIKey},
+		{"staging", "Staging", 0, 1, newRandomKey("pk_stg"), newRandomKey("sk_stg")},
+		{"development", "Development", 0, 2, newRandomKey("pk_dev"), newRandomKey("sk_dev")},
+	}
+	for _, d := range defaults {
+		_, _ = s.db.ExecContext(ctx,
+			`INSERT OR IGNORE INTO environments (id, project_id, key, name, public_write_key, secret_api_key, is_default, sort_order, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			"env_"+randomHex(8), p.ID, d.key, d.name, d.pub, d.sec, d.isDef, d.order, nowMs,
+		)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) GetProject(ctx context.Context, projectID string) (*store.Project, error) {
@@ -401,6 +423,11 @@ func (s *SQLiteStore) RotateProjectKeys(ctx context.Context, projectID, publicKe
 	if n == 0 {
 		return store.ErrNotFound
 	}
+	// Keep the default (production) environment keys in sync.
+	_, _ = s.db.ExecContext(ctx,
+		`UPDATE environments SET public_write_key = ?, secret_api_key = ? WHERE project_id = ? AND is_default = 1`,
+		publicKey, secretKey, projectID,
+	)
 	return nil
 }
 

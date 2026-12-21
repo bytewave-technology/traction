@@ -6,6 +6,12 @@ import {
   TractionError,
   TractionOptions,
 } from './types';
+import {
+  evaluateFlagLocal,
+  type FeatureFlagDef,
+  type FlagDefinitionsBundle,
+  type LocalEvalResult,
+} from './evaluator';
 
 interface WireEvent {
   event: string;
@@ -38,6 +44,9 @@ export class Traction {
   private readonly retryDelayMs: number;
   private readonly timeoutMs: number;
   private readonly flagCacheTtlMs: number;
+  private readonly enableLocalEvaluation: boolean;
+  private readonly pollIntervalMs: number;
+  private readonly snapshotPath?: string;
   private readonly disabled: boolean;
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly onError?: (error: TractionError) => void;
@@ -47,6 +56,12 @@ export class Traction {
   private activeFlush: Promise<void> | null = null;
   private isShutdown = false;
   private flagCache = new Map<string, FlagCacheEntry>();
+  private defs: FlagDefinitionsBundle | null = null;
+  private defsMap: Record<string, FeatureFlagDef> = {};
+  private defsEtag = '';
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private sseAbort: AbortController | null = null;
+  private exposed = new Set<string>();
 
   constructor(options: TractionOptions) {
     if (!options?.apiKey?.trim()) {
@@ -72,9 +87,17 @@ export class Traction {
     this.retryDelayMs = Math.max(10, options.retryDelayMs ?? 250);
     this.timeoutMs = Math.max(500, options.timeoutMs ?? 10000);
     this.flagCacheTtlMs = Math.max(0, options.flagCacheTtlMs ?? 0);
+    this.enableLocalEvaluation = Boolean(options.enableLocalEvaluation);
+    this.pollIntervalMs = Math.max(5000, options.pollIntervalMs ?? 60000);
+    this.snapshotPath = options.snapshotPath;
     this.disabled = Boolean(options.disabled);
     this.fetchImpl = fetchFn;
     this.onError = options.onError;
+
+    if (this.enableLocalEvaluation && !this.disabled) {
+      void this.loadSnapshot().then(() => this.syncDefinitions());
+      this.startLocalSync();
+    }
   }
 
   /**
@@ -130,7 +153,181 @@ export class Traction {
   }
 
   /**
-   * Evaluate all feature flags for a user on the server.
+   * Link an old anonymous ID to a known user ID.
+   */
+  alias(distinctId: string, aliasId: string): void {
+    this.capture({ distinctId, event: '$create_alias', properties: { alias: aliasId } });
+  }
+
+  /**
+   * Record B2B group/tenant traits (e.g., workspace, org, project).
+   */
+  group(groupType: string, groupKey: string, traits: EventProperties = {}): void {
+    this.capture({
+      distinctId: `group:${groupType}:${groupKey}`,
+      event: '$groupidentify',
+      properties: { $group_type: groupType, $group_key: groupKey, $group_set: traits },
+    });
+  }
+
+  /**
+   * Report a structured exception to Traction Error Tracking.
+   */
+  captureException(
+    err: Error | string,
+    opts?: { distinctId?: string; release?: string; activeFlags?: Record<string, unknown>; context?: EventProperties }
+  ): void {
+    if (this.disabled || this.isShutdown) return;
+    const isErr = typeof err !== 'string';
+    void this.postJSON('/ingest/error', {
+      type: isErr ? err.name || 'Error' : 'Error',
+      message: isErr ? err.message : err,
+      stack_trace: isErr ? err.stack || '' : '',
+      distinct_id: opts?.distinctId || '',
+      release: opts?.release || '',
+      active_flags: opts?.activeFlags || {},
+      context: opts?.context || {},
+    }).catch((e) => this.onError?.(e instanceof TractionError ? e : new TractionError(String(e))));
+  }
+
+  /**
+   * Fetch raw flag definitions for local in-process evaluation (`sk_...` required).
+   */
+  async syncDefinitions(): Promise<void> {
+    if (this.disabled || this.isShutdown) return;
+    try {
+      const headers: Record<string, string> = {
+        'X-Traction-Key': this.apiKey,
+        Authorization: `Bearer ${this.apiKey}`,
+      };
+      if (this.defsEtag) headers['If-None-Match'] = this.defsEtag;
+      const res = await this.fetchImpl(`${this.host}/ingest/flags/definitions`, { headers });
+      if (res.status === 304) return;
+      if (!res.ok) return;
+      const etag = res.headers.get('etag');
+      if (etag) this.defsEtag = etag;
+      const bundle = (await res.json()) as FlagDefinitionsBundle;
+      this.applyBundle(bundle, etag);
+      await this.saveSnapshot(bundle, etag ?? this.defsEtag);
+    } catch {
+      // Keep stale local definitions on transient failure (fail-safe).
+    }
+  }
+
+  private applyBundle(bundle: FlagDefinitionsBundle, etag?: string | null): void {
+    this.defs = bundle;
+    if (etag) this.defsEtag = etag;
+    const map: Record<string, FeatureFlagDef> = {};
+    for (const f of bundle.flags || []) map[f.key] = f;
+    this.defsMap = map;
+  }
+
+  private async loadSnapshot(): Promise<void> {
+    if (!this.snapshotPath) return;
+    try {
+      const modName = 'node:fs/promises';
+      const fs = (await import(/* @vite-ignore */ modName)) as { readFile: (p: string, e: string) => Promise<string> };
+      const raw = await fs.readFile(this.snapshotPath, 'utf8');
+      const parsed = JSON.parse(raw) as { etag?: string; bundle?: FlagDefinitionsBundle };
+      if (parsed?.bundle && !this.defs) {
+        this.applyBundle(parsed.bundle, parsed.etag);
+      }
+    } catch {
+      // Snapshot missing or non-Node runtime — continue cleanly.
+    }
+  }
+
+  private async saveSnapshot(bundle: FlagDefinitionsBundle, etag: string): Promise<void> {
+    if (!this.snapshotPath) return;
+    try {
+      const modName = 'node:fs/promises';
+      const pathMod = 'node:path';
+      const fs = (await import(/* @vite-ignore */ modName)) as {
+        mkdir: (p: string, o: { recursive: boolean }) => Promise<void>;
+        writeFile: (p: string, d: string, e: string) => Promise<void>;
+        rename: (a: string, b: string) => Promise<void>;
+      };
+      const path = (await import(/* @vite-ignore */ pathMod)) as { dirname: (p: string) => string };
+      await fs.mkdir(path.dirname(this.snapshotPath), { recursive: true });
+      const tmp = `${this.snapshotPath}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify({ etag, savedAt: new Date().toISOString(), bundle }), 'utf8');
+      await fs.rename(tmp, this.snapshotPath);
+    } catch {
+      // Ignore write failures on read-only / Edge runtimes.
+    }
+  }
+
+  /**
+   * Evaluate a flag locally (~microseconds) when definitions are loaded, with automatic exposure tracking.
+   */
+  getFeatureFlagLocal(
+    flagKey: string,
+    distinctId: string,
+    properties?: EventProperties,
+    groups?: Record<string, EventProperties>,
+    defaultValue: unknown = false
+  ): LocalEvalResult {
+    const def = this.defsMap[flagKey];
+    if (!def) {
+      return { flagKey, enabled: Boolean(defaultValue), variant: String(defaultValue), value: defaultValue, reason: 'NOT_FOUND', version: 0 };
+    }
+    const res = evaluateFlagLocal(def, this.defsMap, this.defs?.segments || {}, distinctId, properties, groups);
+    const expKey = `${distinctId}|${flagKey}|${res.variant}`;
+    if (!this.exposed.has(expKey)) {
+      if (this.exposed.size > 50000) this.exposed.clear();
+      this.exposed.add(expKey);
+      this.capture({
+        distinctId,
+        event: '$feature_flag_called',
+        properties: { $feature_flag: flagKey, $feature_flag_response: res.variant, $feature_flag_version: res.version },
+      });
+    }
+    return res;
+  }
+
+  private startLocalSync(): void {
+    this.pollTimer = setInterval(() => {
+      void this.syncDefinitions();
+    }, this.pollIntervalMs);
+    const maybe = this.pollTimer as unknown as { unref?: () => void };
+    if (typeof maybe.unref === 'function') maybe.unref();
+    void this.connectSSE();
+  }
+
+  private async connectSSE(): Promise<void> {
+    if (this.isShutdown || this.disabled) return;
+    const ctrl = new AbortController();
+    this.sseAbort = ctrl;
+    try {
+      const res = await this.fetchImpl(`${this.host}/ingest/flags/stream`, {
+        headers: { 'X-Traction-Key': this.apiKey, Authorization: `Bearer ${this.apiKey}` },
+        signal: ctrl.signal,
+      });
+      if (!res.ok || !res.body) return;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (!this.isShutdown) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        if (buf.includes('flag_update')) {
+          buf = '';
+          void this.syncDefinitions();
+        }
+      }
+    } catch {
+      // Fall back to polling; reconnect gently if still active.
+    }
+    if (!this.isShutdown) {
+      const t = setTimeout(() => void this.connectSSE(), 5000);
+      const maybe = t as unknown as { unref?: () => void };
+      if (typeof maybe.unref === 'function') maybe.unref();
+    }
+  }
+
+  /**
+   * Evaluate all feature flags for a user on the server (or locally if definitions are synced).
    */
   async getAllFlags(
     distinctId: string,
@@ -236,6 +433,12 @@ export class Traction {
   async shutdown(): Promise<void> {
     this.isShutdown = true;
     this.clearTimer();
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    this.sseAbort?.abort();
+    this.sseAbort = null;
     await this.flush();
     this.flagCache.clear();
   }

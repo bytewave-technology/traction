@@ -28,8 +28,8 @@ func (s *Server) handleListFlags(w http.ResponseWriter, r *http.Request) {
 }
 
 type flagPayload struct {
-	Key               string           `json:"key"`
-	Description       string           `json:"description"`
+	Key               *string          `json:"key"`
+	Description       *string          `json:"description"`
 	Enabled           *bool            `json:"enabled"`
 	RolloutPercentage *int             `json:"rollout_percentage"`
 	Rules             []store.FlagRule `json:"rules"`
@@ -47,10 +47,17 @@ func (s *Server) handleCreateFlag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key := strings.TrimSpace(req.Key)
+	key := ""
+	if req.Key != nil {
+		key = strings.TrimSpace(*req.Key)
+	}
 	if !flagKeyRe.MatchString(key) {
 		writeError(w, http.StatusBadRequest, "flag key must be 1-64 alphanumeric characters, dots, dashes, or underscores")
 		return
+	}
+	desc := ""
+	if req.Description != nil {
+		desc = strings.TrimSpace(*req.Description)
 	}
 	rollout := 100
 	if req.RolloutPercentage != nil {
@@ -67,7 +74,7 @@ func (s *Server) handleCreateFlag(w http.ResponseWriter, r *http.Request) {
 		ID:                auth.NewID("flg"),
 		ProjectID:         projectID,
 		Key:               key,
-		Description:       strings.TrimSpace(req.Description),
+		Description:       desc,
 		Enabled:           enabled,
 		RolloutPercentage: rollout,
 		Rules:             rules,
@@ -105,16 +112,16 @@ func (s *Server) handleUpdateFlag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(req.Key) != "" {
-		k := strings.TrimSpace(req.Key)
+	if req.Key != nil && strings.TrimSpace(*req.Key) != "" {
+		k := strings.TrimSpace(*req.Key)
 		if !flagKeyRe.MatchString(k) {
 			writeError(w, http.StatusBadRequest, "invalid flag key format")
 			return
 		}
 		existing.Key = k
 	}
-	if req.Description != "" || req.Key != "" {
-		existing.Description = strings.TrimSpace(req.Description)
+	if req.Description != nil {
+		existing.Description = strings.TrimSpace(*req.Description)
 	}
 	if req.Enabled != nil {
 		existing.Enabled = *req.Enabled
