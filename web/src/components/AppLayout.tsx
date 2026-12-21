@@ -160,7 +160,12 @@ export function AppLayout() {
           </button>
 
           {switcherOpen && (
-            <div className="absolute left-3 right-3 top-[102px] z-40 rounded-lg border border-border-strong bg-surface/95 p-1.5 backdrop-blur-md">
+            <>
+              <div
+                className="fixed inset-0 z-30"
+                onClick={() => setSwitcherOpen(false)}
+              />
+              <div className="absolute left-3 right-3 top-[102px] z-40 rounded-lg border border-border-strong bg-surface p-1.5 shadow-xl ring-1 ring-black/5 dark:ring-white/5">
               <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-subtle">
                 Organizations
               </div>
@@ -223,7 +228,8 @@ export function AppLayout() {
                 <Plus className="h-3.5 w-3.5" />
                 New Organization
               </button>
-            </div>
+              </div>
+            </>
           )}
         </div>
 

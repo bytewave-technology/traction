@@ -57,11 +57,11 @@ export function CommandMenu() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-sm pt-[14vh] px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 backdrop-blur-sm pt-[14vh] px-4"
       onClick={() => setCommandOpen(false)}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-lg border border-border-strong bg-surface/95 backdrop-blur-md"
+        className="w-full max-w-xl overflow-hidden rounded-xl border border-border-strong bg-surface text-foreground shadow-2xl ring-1 ring-black/5 dark:ring-white/5"
         onClick={(e) => e.stopPropagation()}
       >
         <Command label="Traction Command Menu" className="divide-y divide-border">

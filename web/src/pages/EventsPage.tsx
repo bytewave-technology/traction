@@ -182,7 +182,7 @@ export function EventsPage() {
           onClick={() => setSelected(null)}
         >
           <div
-            className="flex h-full w-full max-w-md flex-col border-l border-border-strong bg-surface/95 backdrop-blur-md"
+            className="flex h-full w-full max-w-md flex-col border-l border-border-strong bg-surface text-foreground shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
