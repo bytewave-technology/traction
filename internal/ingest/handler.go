@@ -424,6 +424,11 @@ func extractPublicKey(r *http.Request, bodyKey string) string {
 	if k := strings.TrimSpace(r.Header.Get("X-Traction-Key")); k != "" {
 		return k
 	}
+	if authz := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(authz, "Bearer ") {
+		if k := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer ")); k != "" {
+			return k
+		}
+	}
 	if k := strings.TrimSpace(r.URL.Query().Get("key")); k != "" {
 		return k
 	}

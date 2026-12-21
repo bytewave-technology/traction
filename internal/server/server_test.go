@@ -274,4 +274,14 @@ func TestSelfHostedDisablesQuotaLimitsAndHealthz(t *testing.T) {
 	if r.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 in self-hosted mode, got %d: %s", r.Code, r.Body.String())
 	}
+
+	// Server-side ingestion using secret_api_key via X-Traction-Key / Authorization Bearer must also work.
+	req := httptest.NewRequest(http.MethodPost, "/ingest/batch", bytes.NewBufferString(`{"events":[{"event":"server_event","distinct_id":"srv_1"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+body.DefaultProject.SecretAPIKey)
+	rec := httptest.NewRecorder()
+	th.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 with secret_api_key Bearer auth, got %d: %s", rec.Code, rec.Body.String())
+	}
 }

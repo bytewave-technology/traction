@@ -1,0 +1,57 @@
+{
+  "name": "traction",
+  "version": "1.0.0",
+  "description": "Official zero-dependency TypeScript/JavaScript server-side SDK for Traction Product Analytics and Feature Flags.",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bytewave-technology/traction.git",
+    "directory": "sdk/typescript"
+  },
+  "homepage": "https://github.com/bytewave-technology/traction",
+  "keywords": [
+    "traction",
+    "analytics",
+    "product-analytics",
+    "feature-flags",
+    "telemetry",
+    "server-sdk",
+    "typescript"
+  ],
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean --sourcemap",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/client.test.mjs",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2"
+  }
+}

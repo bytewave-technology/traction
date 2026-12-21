@@ -1,6 +1,8 @@
 bin/
 data/
 web/node_modules/
+sdk/typescript/node_modules/
+sdk/typescript/dist/
 internal/webembed/dist/*
 !internal/webembed/dist/index.html
 *.db

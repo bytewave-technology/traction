@@ -26,21 +26,21 @@ func NewEvaluator(meta store.MetadataStore) *Evaluator {
 	}
 }
 
-func (e *Evaluator) GetProjectByPublicKey(ctx context.Context, publicKey string) (*store.Project, error) {
+func (e *Evaluator) GetProjectByPublicKey(ctx context.Context, apiKey string) (*store.Project, error) {
 	e.mu.RLock()
-	p, ok := e.projByPubKey[publicKey]
+	p, ok := e.projByPubKey[apiKey]
 	e.mu.RUnlock()
 	if ok {
 		return p, nil
 	}
 
-	proj, err := e.meta.GetProjectByPublicKey(ctx, publicKey)
+	proj, err := e.meta.GetProjectByAPIKey(ctx, apiKey)
 	if err != nil {
 		return nil, err
 	}
 
 	e.mu.Lock()
-	e.projByPubKey[publicKey] = proj
+	e.projByPubKey[apiKey] = proj
 	e.mu.Unlock()
 	return proj, nil
 }

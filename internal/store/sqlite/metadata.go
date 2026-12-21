@@ -315,13 +315,21 @@ func (s *SQLiteStore) GetProject(ctx context.Context, projectID string) (*store.
 }
 
 func (s *SQLiteStore) GetProjectByPublicKey(ctx context.Context, publicKey string) (*store.Project, error) {
+	return s.getProjectWhere(ctx, `public_write_key = ?`, publicKey)
+}
+
+func (s *SQLiteStore) GetProjectByAPIKey(ctx context.Context, apiKey string) (*store.Project, error) {
+	return s.getProjectWhere(ctx, `public_write_key = ? OR secret_api_key = ?`, apiKey, apiKey)
+}
+
+func (s *SQLiteStore) getProjectWhere(ctx context.Context, where string, args ...any) (*store.Project, error) {
 	var p store.Project
 	var replayInt int
 	var createdMs int64
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, organization_id, name, public_write_key, secret_api_key, replay_enabled, allowed_domains, created_at
-		 FROM projects WHERE public_write_key = ?`,
-		publicKey,
+		 FROM projects WHERE `+where,
+		args...,
 	).Scan(&p.ID, &p.OrganizationID, &p.Name, &p.PublicWriteKey, &p.SecretAPIKey, &replayInt, &p.AllowedDomains, &createdMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound

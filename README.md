@@ -141,3 +141,27 @@ if (window.traction.isFeatureEnabled('new-dashboard-v2')) {
   renderNewDashboard();
 }
 ```
+
+---
+
+## TypeScript / Node.js Server SDK (`sdk/typescript`)
+
+A zero-dependency server-side SDK (package name `traction`) is included in [`sdk/typescript`](./sdk/typescript) for Node.js 18+, Bun, Deno, and Edge runtimes:
+
+```ts
+import { Traction } from 'traction';
+
+const traction = new Traction({
+  apiKey: process.env.TRACTION_SECRET_KEY!, // sk_... or pk_...
+  host: 'https://analytics.yourdomain.com',
+});
+
+traction.capture({
+  distinctId: 'usr_1234',
+  event: 'invoice_paid',
+  properties: { amount_usd: 19 },
+});
+
+const enabled = await traction.isFeatureEnabled('new-billing', 'usr_1234');
+await traction.shutdown();
+```

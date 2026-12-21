@@ -312,6 +312,7 @@ type MetadataStore interface {
 	CreateProject(ctx context.Context, p *Project) error
 	GetProject(ctx context.Context, projectID string) (*Project, error)
 	GetProjectByPublicKey(ctx context.Context, publicKey string) (*Project, error)
+	GetProjectByAPIKey(ctx context.Context, apiKey string) (*Project, error)
 	ListProjects(ctx context.Context, orgID string) ([]Project, error)
 	CountProjects(ctx context.Context, orgID string) (int, error)
 	UpdateProject(ctx context.Context, p *Project) error
