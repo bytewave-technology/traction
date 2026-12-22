@@ -40,8 +40,68 @@
     surveysLoaded: false,
     surveys: [],
     surveyShown: false,
-    started: false
+    started: false,
+    // undefined: the page asks nobody. false: not agreed to (yet).
+    consent: undefined,
+    autoPageviews: true,
+    autocaptureOff: false,
+    replayOff: false,
+    captureErrors: true,
+    maskAllText: false,
+    maskParams: null,
+    stopRecording: null
   };
+
+  var STORED = ["__traction_aid", "__traction_flags"];
+
+  // Without consent only page views leave the browser, and nothing is kept in it.
+  function pagesOnly() {
+    return state.consent === false;
+  }
+
+  function forgetVisitor() {
+    state.sessionId = "";
+    state.anonId = "";
+    state.distinctId = "";
+    state.userProps = {};
+    state.superProps = {};
+    state.groups = {};
+    state.exposedFlags = {};
+    try {
+      win.sessionStorage.removeItem("__traction_sid");
+      for (var i = 0; i < STORED.length; i++) win.localStorage.removeItem(STORED[i]);
+    } catch (_) {}
+  }
+
+  function setConsent(granted) {
+    granted = !!granted;
+    if (state.consent === granted) return;
+    if (!granted) {
+      // What was agreed to until now is still sent.
+      flush(false);
+      flushReplay(false);
+      stopReplay();
+      state.consent = false;
+      forgetVisitor();
+      return;
+    }
+    state.consent = true;
+    state.persistence = "localStorage";
+    if (state.started) reloadFlags();
+  }
+
+  // Values of the parameters in maskParams never leave the browser.
+  function maskUrl(url) {
+    return state.maskParams ? String(url || "").replace(state.maskParams, "$1masked") : url;
+  }
+
+  function setMaskParams(names) {
+    if (typeof names === "string") names = names.split(",");
+    names = (names || []).map(function (n) {
+      return String(n).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }).filter(Boolean);
+    state.maskParams = names.length ? new RegExp("([?&#](?:" + names.join("|") + ")=)[^&#]*", "gi") : null;
+  }
 
   function endpointFor(kind) {
     if (state.useShortPaths) {
@@ -72,6 +132,7 @@
   }
 
   function getSessionId() {
+    if (pagesOnly()) return "";
     if (state.sessionId) return state.sessionId;
     try {
       var existing = win.sessionStorage.getItem("__traction_sid");
@@ -88,6 +149,7 @@
   }
 
   function getAnonId() {
+    if (pagesOnly()) return "";
     if (state.anonId) return state.anonId;
     if (state.persistence !== "localStorage") return "";
     try {
@@ -207,6 +269,7 @@
   // Merge super properties and active groups into every captured event.
   function enrichProps(properties) {
     var out = {};
+    if (pagesOnly()) return properties || out;
     for (var sk in state.superProps) {
       if (Object.prototype.hasOwnProperty.call(state.superProps, sk)) out[sk] = state.superProps[sk];
     }
@@ -226,7 +289,10 @@
 
   function capture(eventName, properties) {
     if (!eventName || !state.apiKey || state.optedOut) return;
-    var href = win.location.href;
+    var isPageview = eventName === "$pageview";
+    if (pagesOnly() && !isPageview) return;
+    if (isPageview) properties = pageviewProps(properties);
+    var href = maskUrl(win.location.href);
     var utms = parseUtms(href);
     state.queue.push({
       event: String(eventName),
@@ -234,7 +300,7 @@
       session_id: getSessionId(),
       url: href,
       pathname: win.location.pathname || "/",
-      referrer: doc.referrer || "",
+      referrer: maskUrl(doc.referrer || ""),
       utm_source: utms.utm_source,
       utm_medium: utms.utm_medium,
       utm_campaign: utms.utm_campaign,
@@ -247,18 +313,28 @@
     }
   }
 
+  function pageviewProps(properties) {
+    var out = {
+      $viewport_width: win.innerWidth || 0,
+      $viewport_height: win.innerHeight || 0
+    };
+    if (!state.maskAllText) out.$title = doc.title || "";
+    for (var k in properties) {
+      if (Object.prototype.hasOwnProperty.call(properties, k)) out[k] = properties[k];
+    }
+    return out;
+  }
+
   function trackPageview() {
+    if (!state.autoPageviews) return;
     var href = win.location.href;
     if (href === state.lastUrl) return;
     state.lastUrl = href;
-    capture("$pageview", {
-      $title: doc.title || "",
-      $viewport_width: win.innerWidth || 0,
-      $viewport_height: win.innerHeight || 0
-    });
+    capture("$pageview");
   }
 
   function saveFlagsCache() {
+    if (pagesOnly()) return;
     try {
       win.localStorage.setItem("__traction_flags", JSON.stringify({ flags: state.flags, details: state.flagDetails }));
     } catch (_) {}
@@ -348,17 +424,21 @@
         state.flagDetails = data.flag_details || {};
         state.flagsReady = true;
         saveFlagsCache();
+        if (pagesOnly()) {
+          notifyFlagListeners();
+          return state.flags;
+        }
         if (data.sdk_config) {
           state.sdkConfig = data.sdk_config;
           if (data.sdk_config.persistence_mode === "localStorage") state.persistence = "localStorage";
-          if (data.sdk_config.autocapture && !state.autocapture) {
+          if (data.sdk_config.autocapture && !state.autocapture && !state.autocaptureOff) {
             state.autocapture = true;
             hookAutocapture();
           }
           if (data.sdk_config.capture_console) hookConsole();
           if (data.sdk_config.capture_network) hookNetwork();
         }
-        if (data.replay_enabled && !state.replayStarted) {
+        if (data.replay_enabled && !state.replayStarted && !state.replayOff) {
           state.replayEnabled = true;
           startReplay();
         }
@@ -377,7 +457,7 @@
   }
 
   function setIdentity(distinctId, props) {
-    if (!distinctId || state.optedOut) return false;
+    if (!distinctId || state.optedOut || pagesOnly()) return false;
     var prevAnon = state.anonId || (state.persistence === "localStorage" ? getAnonId() : "");
     var merged = {};
     if (props && typeof props === "object") {
@@ -405,10 +485,11 @@
     state.exposedFlags = {};
     state.flags = {};
     state.flagDetails = {};
-    state.sessionId = randomId("ses");
     state.sessionHasError = false;
     state.replayHasErrors = false;
     state.surveyShown = false;
+    if (pagesOnly()) return;
+    state.sessionId = randomId("ses");
     try { win.sessionStorage.setItem("__traction_sid", state.sessionId); } catch (_) {}
     try { win.localStorage.removeItem("__traction_flags"); } catch (_) {}
     if (state.persistence === "localStorage") {
@@ -425,7 +506,7 @@
   }
 
   function group(groupType, groupKey, traits) {
-    if (!groupType || !groupKey || state.optedOut) return;
+    if (!groupType || !groupKey || state.optedOut || pagesOnly()) return;
     var gt = String(groupType).toLowerCase();
     var gk = String(groupKey);
     var props = { group_key: gk };
@@ -506,7 +587,7 @@
   }
 
   function captureException(err, context) {
-    if (!err || !state.apiKey || state.optedOut) return;
+    if (!err || !state.apiKey || state.optedOut || pagesOnly()) return;
     var msg = typeof err === "string" ? err : (err.message || String(err));
     var errType = (err && err.name) ? err.name : "Error";
     var stack = (err && err.stack) ? String(err.stack) : "";
@@ -518,7 +599,7 @@
       frames: parseStackFrames(stack),
       distinct_id: activeDistinctId(),
       session_id: getSessionId(),
-      url: win.location.href,
+      url: maskUrl(win.location.href),
       release: state.release,
       active_flags: activeFlagSnapshot(),
       context: context || {}
@@ -534,14 +615,14 @@
     win.addEventListener("error", function (ev) {
       state.replayHasErrors = true;
       state.sessionHasError = true;
-      if (ev && (ev.error || ev.message)) {
+      if (state.captureErrors && ev && (ev.error || ev.message)) {
         captureException(ev.error || { name: "Error", message: ev.message, stack: (ev.filename || "") + ":" + (ev.lineno || 0) }, { source: "window.onerror" });
       }
     });
     win.addEventListener("unhandledrejection", function (ev) {
       state.replayHasErrors = true;
       state.sessionHasError = true;
-      if (ev && ev.reason) {
+      if (state.captureErrors && ev && ev.reason) {
         captureException(ev.reason, { source: "unhandledrejection" });
       }
     });
@@ -563,16 +644,59 @@
       capture("$autocapture", {
         $event_type: "click",
         $tag: tag,
-        $text: txt,
+        $text: state.maskAllText ? "" : txt,
         $el_id: target.id || "",
-        $href: target.getAttribute ? (target.getAttribute("href") || "") : ""
+        $href: target.getAttribute && !state.maskAllText ? maskUrl(target.getAttribute("href") || "") : ""
       });
     }, true);
   }
 
   // --- Console & Network Capture into Replay Stream ---
+  // rrweb masks text and fields, not attributes, which repeat them: a title, a
+  // link's address, a value in data-*. With maskAllText only what draws the
+  // page stays.
+  var TEXT_ATTRS = /^(title|alt|placeholder|label|content|srcdoc|srcset|poster|action|formaction|cite|download|summary|ping|data)$/;
+  var DRAWN_DATA = /^data-(state|slot|side|align|orientation|theme|mode|size|variant|open|closed|active|inactive|selected|checked|unchecked|disabled|highlighted|pressed|focus|focused|hover|hovered|invalid|valid|loading|expanded|collapsed)$/;
+
+  function scrubAttributes(attrs, tag) {
+    for (var name in attrs) {
+      var value = attrs[name];
+      if (typeof value !== "string") continue;
+      var n = name.toLowerCase();
+      var hide = TEXT_ATTRS.test(n);
+      if (n === "value") hide = !/^\**$/.test(value);
+      else if (n.indexOf("data-") === 0) hide = !DRAWN_DATA.test(n) || value.length > 24;
+      else if (n.indexOf("aria-") === 0) hide = !/^(true|false|mixed|page|step)?$/.test(value);
+      else if (n === "href" || n === "xlink:href") hide = tag !== "link" && value.charAt(0) !== "#";
+      else if (n === "src") hide = value.indexOf(win.location.origin + "/") !== 0;
+      if (hide) delete attrs[name];
+    }
+  }
+
+  function scrubNode(node) {
+    if (!node) return;
+    if (node.attributes) scrubAttributes(node.attributes, node.tagName);
+    if (node.type === 5) node.textContent = ""; // A comment.
+    for (var i = 0; node.childNodes && i < node.childNodes.length; i++) scrubNode(node.childNodes[i]);
+  }
+
+  function cleanReplayEvent(event) {
+    var data = event.data;
+    if (event.type === 4 && data) data.href = maskUrl(data.href);
+    if (!state.maskAllText || !data) return;
+    if (event.type === 2) scrubNode(data.node);
+    if (event.type === 3 && data.source === 0) {
+      (data.adds || []).forEach(function (a) { scrubNode(a.node); });
+      (data.attributes || []).forEach(function (a) { scrubAttributes(a.attributes); });
+    }
+  }
+
   function pushReplayEvent(event) {
-    if (state.optedOut) return;
+    if (state.optedOut || pagesOnly()) return;
+    // What the console prints and which addresses are called is text too.
+    if (event.type === 5 && state.maskAllText) return;
+    if (event.type === 5 && event.data.payload.url) event.data.payload.url = maskUrl(event.data.payload.url);
+    cleanReplayEvent(event);
     if (event.type === 4 || event.type === 2) {
       if (event.type === 4) state.replaySnapshot = [event];
       else state.replaySnapshot.push(event);
@@ -685,6 +809,10 @@
   }
 
   // --- Self-Hosted Session Replay (rrweb + gzip) ---
+  // Browsers refuse a larger body that has to outlive the page. The first
+  // frame of a big page is larger, and without it the replay is blank.
+  var KEEPALIVE_MAX = 60000;
+
   function flushReplay(force) {
     if (state.replayBuffer.length === 0 || !state.apiKey || state.optedOut) return;
     if (state.sdkConfig.replay_errors_only && !state.sessionHasError && !force) return;
@@ -706,7 +834,7 @@
           return fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json", "Content-Encoding": "gzip", "X-Traction-Key": state.apiKey },
-            body: gzBlob, keepalive: true, credentials: "omit"
+            body: gzBlob, keepalive: gzBlob.size < KEEPALIVE_MAX, credentials: "omit"
           });
         }).catch(function () {});
         return;
@@ -716,8 +844,18 @@
     fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Traction-Key": state.apiKey },
-      body: payload, keepalive: true, credentials: "omit"
+      body: payload, keepalive: payload.length < KEEPALIVE_MAX, credentials: "omit"
     }).catch(function () {});
+  }
+
+  function stopReplay() {
+    if (state.stopRecording) state.stopRecording();
+    state.stopRecording = null;
+    if (state.replayTimer) clearInterval(state.replayTimer);
+    state.replayTimer = null;
+    state.replayStarted = false;
+    state.replayBuffer = [];
+    state.replaySnapshot = [];
   }
 
   function startReplay() {
@@ -728,14 +866,17 @@
 
     function beginRecord() {
       if (!win.rrweb || typeof win.rrweb.record !== "function") return;
+      // Consent may have gone while rrweb was on its way.
+      if (!state.replayStarted || state.stopRecording) return;
       var opts = {
         emit: pushReplayEvent,
         maskAllInputs: true,
         sampling: { mousemove: 50, scroll: 150 }
       };
       if (state.sdkConfig.mask_text_selectors) opts.maskTextSelector = state.sdkConfig.mask_text_selectors;
+      if (state.maskAllText) opts.maskTextSelector = "*";
       if (state.sdkConfig.block_selectors) opts.blockSelector = state.sdkConfig.block_selectors;
-      win.rrweb.record(opts);
+      state.stopRecording = win.rrweb.record(opts) || null;
       if (!state.replayTimer) {
         state.replayTimer = setInterval(function () { flushReplay(false); }, 5000);
       }
@@ -767,7 +908,7 @@
   }
 
   function maybeShowSurvey(triggerEvent) {
-    if (state.surveyShown || state.optedOut) return;
+    if (state.surveyShown || state.optedOut || pagesOnly()) return;
     for (var i = 0; i < state.surveys.length; i++) {
       var sv = state.surveys[i];
       if (shouldShowSurvey(sv, triggerEvent)) {
@@ -815,7 +956,7 @@
     var finish = function () {
       sendPayload(endpointFor("survey"), {
         api_key: state.apiKey, survey_id: sv.id, distinct_id: activeDistinctId(),
-        session_id: getSessionId(), answers: answers, active_flags: activeFlagSnapshot(), url: win.location.href
+        session_id: getSessionId(), answers: answers, active_flags: activeFlagSnapshot(), url: maskUrl(win.location.href)
       }, false);
       close();
     };
@@ -970,8 +1111,20 @@
     if (opts.persistence === "localStorage") state.persistence = "localStorage";
     if (opts.release) state.release = String(opts.release);
     if (opts.autocapture) { state.autocapture = true; hookAutocapture(); }
+    // An explicit false also wins over the project's settings.
+    state.autocaptureOff = opts.autocapture === false;
+    state.replayOff = opts.replay === false;
+    state.captureErrors = opts.captureErrors !== false;
+    state.autoPageviews = opts.capturePageviews !== false;
+    state.maskAllText = !!opts.maskAllText;
+    setMaskParams(opts.maskParams);
+    if (typeof opts.consent === "boolean") {
+      if (opts.consent) state.persistence = "localStorage";
+      state.consent = opts.consent;
+      if (!opts.consent) forgetVisitor();
+    }
     loadOptOut();
-    loadFlagsCache();
+    if (!pagesOnly()) loadFlagsCache();
     // Support SSR bootstrap flags to eliminate UI flicker.
     if (opts.bootstrapFlags && typeof opts.bootstrapFlags === "object") {
       state.flags = opts.bootstrapFlags;
@@ -1008,6 +1161,7 @@
     capture: capture,
     identify: identify,
     reset: reset,
+    setConsent: setConsent,
     alias: alias,
     group: group,
     register: register,
@@ -1032,6 +1186,11 @@
       if (scripts[i].getAttribute("data-key")) { currentScript = scripts[i]; break; }
     }
   }
+  // "true" or "false"; anything else leaves the default.
+  function attrFlag(name) {
+    var v = currentScript.getAttribute(name);
+    return v === "true" ? true : v === "false" ? false : undefined;
+  }
   if (currentScript) {
     var key = currentScript.getAttribute("data-key");
     if (key) {
@@ -1049,7 +1208,13 @@
         apiPath: dataApi,
         shortPaths: shortPaths,
         persistence: currentScript.getAttribute("data-persistence") || "cookieless",
-        autocapture: currentScript.getAttribute("data-autocapture") === "true",
+        autocapture: attrFlag("data-autocapture"),
+        replay: attrFlag("data-replay"),
+        captureErrors: attrFlag("data-errors"),
+        capturePageviews: attrFlag("data-pageviews"),
+        consent: attrFlag("data-consent"),
+        maskAllText: attrFlag("data-mask-text"),
+        maskParams: currentScript.getAttribute("data-mask-params") || "",
         streamFlags: currentScript.getAttribute("data-stream-flags") === "true",
         release: currentScript.getAttribute("data-release") || ""
       });

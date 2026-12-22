@@ -49,6 +49,20 @@ function Checkout() {
 | `useFeatureFlagVariant(key, default?)` | The value of a flag with more than two answers |
 | `useFeatureFlagPayload(key)` | The data attached to the variant |
 
+## Consent and private pages
+
+```tsx
+<TractionProvider
+  host={host}
+  apiKey={apiKey}
+  consent={choice === 'accepted'}
+  maskAllText
+  maskParams={['token']}
+>
+```
+
+Until `consent` is true, only page views are sent and nothing is kept in the browser. `maskAllText` is for pages that show other people's data: replays keep the layout and hide what the page says. `maskParams` hides the value of these URL parameters everywhere.
+
 ## Flags in the first paint
 
 Work the flags out on the server and hand them to the provider:

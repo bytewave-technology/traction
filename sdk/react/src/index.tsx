@@ -21,7 +21,23 @@ export interface TractionProviderProps {
   apiKey: string;
   host: string;
   persistence?: 'cookieless' | 'localStorage';
+  /** `false` keeps clicks off even when the project has them on. */
   autocapture?: boolean;
+  /** `false` keeps replays off even when the project has them on. */
+  replay?: boolean;
+  /**
+   * The visitor's choice. Until it is `true`, only page views are sent, with
+   * nothing kept in the browser. Leave it out when you ask nobody.
+   */
+  consent?: boolean;
+  /** `false` when you send `$pageview` yourself. */
+  capturePageviews?: boolean;
+  /** `false` keeps the page's own errors out. */
+  captureErrors?: boolean;
+  /** Replays show the layout, never what the page says. */
+  maskAllText?: boolean;
+  /** URL parameters whose value is never sent, such as `token`. */
+  maskParams?: string[];
   release?: string;
   distinctId?: string;
   userProps?: Record<string, unknown>;
@@ -59,6 +75,7 @@ interface BrowserTraction {
   alias: (aliasId: string) => void;
   group: (type: string, key: string, traits?: Record<string, unknown>) => void;
   reset: () => void;
+  setConsent: (granted: boolean) => void;
   register: (props: Record<string, unknown>) => void;
   opt_out_capturing: () => void;
   opt_in_capturing: () => void;
@@ -112,7 +129,13 @@ export function TractionProvider({
   apiKey,
   host,
   persistence = 'cookieless',
-  autocapture = false,
+  autocapture,
+  replay,
+  consent,
+  capturePageviews,
+  captureErrors,
+  maskAllText,
+  maskParams,
   release,
   distinctId,
   userProps,
@@ -136,7 +159,7 @@ export function TractionProvider({
     load(cleanHost)
       .then((t) => {
         if (!live) return;
-        t.init(apiKey, { host: cleanHost, persistence, autocapture, release, distinctId, userProps, groups, bootstrapFlags, bootstrapDetails });
+        t.init(apiKey, { host: cleanHost, persistence, autocapture, replay, consent, capturePageviews, captureErrors, maskAllText, maskParams, release, distinctId, userProps, groups, bootstrapFlags, bootstrapDetails });
         sentIdentity.current = identity;
         unsubscribe = t.onFeatureFlags((nextFlags, nextDetails) => {
           setFlags(nextFlags);
@@ -154,6 +177,11 @@ export function TractionProvider({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiKey, cleanHost]);
+
+  // Before the identity below: without consent it would be ignored.
+  useEffect(() => {
+    if (consent !== undefined) withTraction((t) => t.setConsent(consent));
+  }, [consent]);
 
   // Someone signed in or out, or their properties changed.
   useEffect(() => {

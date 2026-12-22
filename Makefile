@@ -25,6 +25,7 @@ build: build-web build-go
 
 test:
 	$(SET_CGO) go test ./...
+	node --test internal/sdk/sdk.test.mjs
 
 demo:
 	go run ./cmd/traction demo

@@ -48,6 +48,16 @@ traction.capture('order_paid', { total: 49 });
 if (traction.isFeatureEnabled('new-editor')) { /* ... */ }
 ```
 
+Asking for consent? Start with `data-consent="false"`: only page views are sent, and nothing is kept in the browser. Call `traction.setConsent(true)` once the visitor agrees, or on every page if they already have, and `traction.setConsent(false)` when they change their mind.
+
+| Attribute | What it does |
+| --- | --- |
+| `data-pageviews="false"` | You send `$pageview` yourself |
+| `data-autocapture="false"`, `data-replay="false"` | Off here, even when on in the project's settings |
+| `data-errors="false"` | Leaves out the page's own errors |
+| `data-mask-text="true"` | Replays show the layout, never what the page says |
+| `data-mask-params="token,code"` | The value of these URL parameters is never sent |
+
 **React and Next.js** ([more](./sdk/react/README.md))
 
 ```bash
