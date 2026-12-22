@@ -93,7 +93,10 @@ func (s *Server) runQuery(ctx context.Context, projectID, kind string, cfg []byt
 		}
 		q := req.TrendsQuery
 		q.ProjectID = projectID
-		q.Start, q.End = parseTimeRange(pickRange(req.Range, "30d"))
+		var err error
+		if q.Start, q.End, err = s.timeRange(ctx, projectID, pickRange(req.Range, "30d")); err != nil {
+			return nil, err
+		}
 		return s.bundle.Analytics.QueryTrends(ctx, q)
 
 	case "funnel":
@@ -110,7 +113,10 @@ func (s *Server) runQuery(ctx context.Context, projectID, kind string, cfg []byt
 		if len(steps) < 2 || len(steps) > 8 {
 			return nil, fmt.Errorf("%w: funnel requires 2 to 8 event steps", store.ErrInvalid)
 		}
-		start, end := parseTimeRange(pickRange(req.Range, "30d"))
+		start, end, err := s.timeRange(ctx, projectID, pickRange(req.Range, "30d"))
+		if err != nil {
+			return nil, err
+		}
 		return s.bundle.Analytics.QueryFunnel(ctx, store.FunnelQuery{
 			ProjectID:          projectID,
 			Steps:              steps,
@@ -130,7 +136,10 @@ func (s *Server) runQuery(ctx context.Context, projectID, kind string, cfg []byt
 		if err := decode(&req); err != nil {
 			return nil, err
 		}
-		start, end := parseTimeRange(pickRange(req.Range, "90d"))
+		start, end, err := s.timeRange(ctx, projectID, pickRange(req.Range, "90d"))
+		if err != nil {
+			return nil, err
+		}
 		return s.bundle.Analytics.QueryRetention(ctx, store.RetentionQuery{
 			ProjectID:          projectID,
 			Start:              start,
@@ -150,7 +159,10 @@ func (s *Server) runQuery(ctx context.Context, projectID, kind string, cfg []byt
 		if err := decode(&req); err != nil {
 			return nil, err
 		}
-		start, end := parseTimeRange(pickRange(req.Range, "30d"))
+		start, end, err := s.timeRange(ctx, projectID, pickRange(req.Range, "30d"))
+		if err != nil {
+			return nil, err
+		}
 		return s.bundle.Analytics.QueryPaths(ctx, projectID, req.Mode, start, end, req.MaxSteps)
 
 	case "stickiness":
@@ -158,7 +170,10 @@ func (s *Server) runQuery(ctx context.Context, projectID, kind string, cfg []byt
 		if err := decode(&req); err != nil {
 			return nil, err
 		}
-		start, end := parseTimeRange(pickRange(req.Range, "30d"))
+		start, end, err := s.timeRange(ctx, projectID, pickRange(req.Range, "30d"))
+		if err != nil {
+			return nil, err
+		}
 		return s.bundle.Analytics.QueryStickiness(ctx, projectID, strings.TrimSpace(req.EventName), start, end)
 
 	case "sql":

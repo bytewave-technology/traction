@@ -69,23 +69,28 @@ func newWebScope(q store.WebQuery, start, end time.Time) (webScope, error) {
 }
 
 func (s *SQLiteStore) QueryWebAnalytics(ctx context.Context, q store.WebQuery) (*store.WebAnalyticsReport, error) {
-	span := q.End.Sub(q.Start)
-	bucket := 24 * time.Hour
-	shift := span
-	if span <= 48*time.Hour {
-		bucket = time.Hour
+	cal, err := s.calendar(ctx, q.ProjectID)
+	if err != nil {
+		return nil, err
 	}
 	// The previous period starts whole buckets earlier, so the two lines of the
 	// chart match hour for hour or day for day.
-	if n := (span + bucket - 1) / bucket; n > 0 {
-		shift = n * bucket
+	span := q.End.Sub(q.Start)
+	hourly := span <= 48*time.Hour
+	var prevStart, prevEnd time.Time
+	if hourly {
+		shift := (span + time.Hour - 1) / time.Hour * time.Hour
+		prevStart, prevEnd = q.Start.Add(-shift), q.End.Add(-shift)
+	} else {
+		days := int((cal.Wall(q.End).Sub(cal.Wall(q.Start)) + 24*time.Hour - 1) / (24 * time.Hour))
+		prevStart, prevEnd = q.Start.In(cal.Loc).AddDate(0, 0, -days), q.End.In(cal.Loc).AddDate(0, 0, -days)
 	}
 
 	cur, err := newWebScope(q, q.Start, q.End)
 	if err != nil {
 		return nil, err
 	}
-	prev, err := newWebScope(q, q.Start.Add(-shift), q.End.Add(-shift))
+	prev, err := newWebScope(q, prevStart, prevEnd)
 	if err != nil {
 		return nil, err
 	}
@@ -112,11 +117,11 @@ func (s *SQLiteStore) QueryWebAnalytics(ctx context.Context, q store.WebQuery) (
 	run(func() (err error) { curKPI, err = s.webKPIs(ctx, cur, len(q.Filters) > 0); return })
 	run(func() (err error) { prevKPI, err = s.webKPIs(ctx, prev, len(q.Filters) > 0); return })
 	run(func() (err error) {
-		report.Timeseries, err = s.webTimeseries(ctx, cur, q.Start, q.End, bucket)
+		report.Timeseries, err = s.webTimeseries(ctx, cur, cal, q.Start, q.End, hourly)
 		return
 	})
 	run(func() (err error) {
-		report.Previous, err = s.webTimeseries(ctx, prev, q.Start.Add(-shift), q.End.Add(-shift), bucket)
+		report.Previous, err = s.webTimeseries(ctx, prev, cal, prevStart, prevEnd, hourly)
 		return
 	})
 	run(func() error {
@@ -193,10 +198,13 @@ func (s *SQLiteStore) webKPIs(ctx context.Context, sc webScope, filtered bool) (
 }
 
 // webTimeseries counts per bucket, with the empty buckets filled in.
-func (s *SQLiteStore) webTimeseries(ctx context.Context, sc webScope, start, end time.Time, bucket time.Duration) ([]store.TimeBucket, error) {
-	ms := bucket.Milliseconds()
+func (s *SQLiteStore) webTimeseries(ctx context.Context, sc webScope, cal store.Calendar, start, end time.Time, hourly bool) ([]store.TimeBucket, error) {
+	ms := (24 * time.Hour).Milliseconds()
+	if hourly {
+		ms = time.Hour.Milliseconds()
+	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT (timestamp / ?) * ? AS bucket, COUNT(DISTINCT distinct_id), SUM(event_name = '$pageview'), COUNT(*)
+		`SELECT `+wallMillis(cal, "timestamp", start, end)+` / ? * ? AS bucket, COUNT(DISTINCT distinct_id), SUM(event_name = '$pageview'), COUNT(*)
 		 FROM events WHERE `+sc.where+` GROUP BY bucket`,
 		append([]any{ms, ms}, sc.args...)...,
 	)
@@ -218,12 +226,30 @@ func (s *SQLiteStore) webTimeseries(ctx context.Context, sc webScope, start, end
 	}
 
 	out := make([]store.TimeBucket, 0)
-	for at := start.UnixMilli() / ms * ms; at <= end.UnixMilli(); at += ms {
-		b := found[at]
-		b.Timestamp = time.UnixMilli(at).UTC().Format(time.RFC3339)
+	add := func(at time.Time, wall int64) {
+		b := found[wall]
+		b.Timestamp = at.In(cal.Loc).Format(time.RFC3339)
 		out = append(out, b)
 	}
-	return out, nil
+	first := cal.Wall(start)
+	if hourly {
+		last := int64(-1)
+		for at := start.Add(first.Truncate(time.Hour).Sub(first)); !at.After(end); at = at.Add(time.Hour) {
+			// Clocks set back show the same hour twice: it is one bucket.
+			if wall := cal.Wall(at).UnixMilli(); wall != last {
+				add(at, wall)
+				last = wall
+			}
+		}
+		return out, nil
+	}
+	for day := cal.WallDay(first); ; day = day.AddDate(0, 0, 1) {
+		at := cal.StartOfDay(day.Date())
+		if at.After(end) {
+			return out, nil
+		}
+		add(at, day.UnixMilli())
+	}
 }
 
 func (s *SQLiteStore) webBreakdown(ctx context.Context, sc webScope, field string) ([]store.BreakdownItem, error) {

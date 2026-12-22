@@ -78,6 +78,10 @@ type ProjectSettings struct {
 	CaptureConsole    bool    `json:"capture_console"`
 	CaptureNetwork    bool    `json:"capture_network"`
 	RetentionDays     int     `json:"retention_days"`
+	// Timezone (an IANA name) and WeekStart ("monday" | "sunday") say where a
+	// day and a week begin in every report.
+	Timezone  string `json:"timezone"`
+	WeekStart string `json:"week_start"`
 	// TestAccountFilters leave internal traffic out of a query that asks
 	// for it (filter_test_accounts).
 	TestAccountFilters []PropertyFilter `json:"test_account_filters"`

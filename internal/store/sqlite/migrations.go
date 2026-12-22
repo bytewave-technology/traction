@@ -39,6 +39,12 @@ var migrations = []migration{
 	{version: 3, name: "sample_projects", fn: func(s *SQLiteStore) error {
 		return execStmts(s, []string{`ALTER TABLE projects ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0`})
 	}},
+	{version: 4, name: "project_calendar", fn: func(s *SQLiteStore) error {
+		return execStmts(s, []string{
+			`ALTER TABLE project_settings ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'`,
+			`ALTER TABLE project_settings ADD COLUMN week_start TEXT NOT NULL DEFAULT 'monday'`,
+		})
+	}},
 }
 
 func (s *SQLiteStore) migrate() error {

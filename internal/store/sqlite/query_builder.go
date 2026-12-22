@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	sqlite "modernc.org/sqlite"
 
@@ -15,8 +16,9 @@ import (
 )
 
 // SQL functions the analytics queries (and the SQL explorer) can call:
-// x REGEXP pattern, and clean_path(path, rules_json), which applies a
-// project's path cleaning rules.
+// x REGEXP pattern; clean_path(path, rules_json), which applies a project's
+// path cleaning rules; url_host(url); and local_time(ms, 'America/Sao_Paulo'),
+// which writes a moment as "2006-01-02 15:04:05" in a time zone.
 func init() {
 	sqlite.MustRegisterDeterministicScalarFunction("regexp", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		pattern, ok := args[0].(string)
@@ -36,6 +38,35 @@ func init() {
 		rulesJSON, _ := args[1].(string)
 		return cleanPath(sqlText(args[0]), rulesJSON), nil
 	})
+	sqlite.MustRegisterDeterministicScalarFunction("url_host", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		if args[0] == nil {
+			return nil, nil
+		}
+		return urlHost(sqlText(args[0])), nil
+	})
+	sqlite.MustRegisterDeterministicScalarFunction("local_time", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		ms, ok := args[0].(int64)
+		if !ok || args[1] == nil {
+			return nil, nil
+		}
+		loc, err := store.ParseTimezone(sqlText(args[1]))
+		if err != nil {
+			return nil, err
+		}
+		return time.UnixMilli(ms).In(loc).Format(time.DateTime), nil
+	})
+}
+
+// urlHost is the host of an address, with its port, as location.host has it.
+func urlHost(address string) string {
+	_, rest, ok := strings.Cut(address, "://")
+	if !ok {
+		return ""
+	}
+	if i := strings.IndexAny(rest, "/?#\\"); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.ToLower(rest[strings.LastIndex(rest, "@")+1:])
 }
 
 func sqlText(v driver.Value) string {
@@ -110,7 +141,8 @@ func cleanPath(path, rulesJSON string) string {
 	return path
 }
 
-// eventColumns are the event properties kept in their own column.
+// eventColumns are the event properties kept in their own column. The host is
+// read from the address, which every page sends; a server may send it alone.
 var eventColumns = map[string]string{
 	"event":               "e.event_name",
 	"distinct_id":         "e.distinct_id",
@@ -118,6 +150,7 @@ var eventColumns = map[string]string{
 	"session_id":          "e.session_id",
 	"$current_url":        "e.url",
 	"url":                 "e.url",
+	"$host":               `COALESCE(NULLIF(url_host(e.url), ''), json_extract(e.properties_json, '$."$host"'))`,
 	"$pathname":           "e.pathname",
 	"pathname":            "e.pathname",
 	"$referrer":           "e.referrer",

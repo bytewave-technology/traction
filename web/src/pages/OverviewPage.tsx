@@ -5,6 +5,7 @@ import { useProjectQuery } from '@/lib/query';
 import { cn, countryName, plural } from '@/lib/utils';
 import { useApp } from '@/context/AppContext';
 import { RangePicker } from '@/components/RangePicker';
+import { TimeZoneButton } from '@/components/TimeZone';
 import { FIELD_NAMES, WebReport } from '@/components/WebReport';
 import { Setup } from '@/components/Setup';
 import { Card } from '@/components/ui/badge';
@@ -47,6 +48,7 @@ export function OverviewPage() {
                 {plural(live, 'visitor')} in the last 5 minutes
               </span>
             )}
+            <TimeZoneButton />
             <RangePicker />
           </>
         }

@@ -665,6 +665,10 @@ func (s *SQLiteStore) QueryRetention(ctx context.Context, q store.RetentionQuery
 		periods = 8
 	}
 
+	cal, err := s.calendar(ctx, q.ProjectID)
+	if err != nil {
+		return nil, err
+	}
 	eq, actor, err := s.actorQuery(ctx, q.ProjectID, q.GroupType, q.Filters, q.CohortID, q.FilterTestAccounts)
 	if err != nil {
 		return nil, err
@@ -687,14 +691,13 @@ func (s *SQLiteStore) QueryRetention(ctx context.Context, q store.RetentionQuery
 	defer rows.Close()
 
 	bucketOf := func(t time.Time) time.Time {
-		t = t.UTC()
-		switch gran {
+		switch wall := cal.Wall(t); gran {
 		case "day":
-			return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+			return cal.WallDay(wall)
 		case "month":
-			return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+			return cal.WallMonth(wall)
 		default:
-			return startOfISOWeek(t)
+			return cal.WallWeek(wall)
 		}
 	}
 	advance := func(base time.Time, offset int) time.Time {
@@ -869,6 +872,10 @@ func (s *SQLiteStore) QueryPaths(ctx context.Context, projectID, mode string, st
 // --- Stickiness (Active days histogram per user) ---
 
 func (s *SQLiteStore) QueryStickiness(ctx context.Context, projectID, eventName string, start, end time.Time) (*store.StickinessReport, error) {
+	cal, err := s.calendar(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
 	personMap := s.buildPersonMap(ctx, projectID)
 	query := `SELECT distinct_id, timestamp FROM events WHERE project_id = ? AND timestamp >= ? AND timestamp <= ?`
 	args := []any{projectID, start.UTC().UnixMilli(), end.UTC().UnixMilli()}
@@ -895,7 +902,7 @@ func (s *SQLiteStore) QueryStickiness(ctx context.Context, projectID, eventName 
 		if userDays[pid] == nil {
 			userDays[pid] = map[string]bool{}
 		}
-		userDays[pid][time.UnixMilli(ts).UTC().Format("2006-01-02")] = true
+		userDays[pid][cal.Wall(time.UnixMilli(ts)).Format("2006-01-02")] = true
 	}
 
 	hist := map[int]int64{}

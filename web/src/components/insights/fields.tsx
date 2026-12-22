@@ -40,6 +40,7 @@ const names = (objects: (Record<string, unknown> | null | undefined)[]) =>
 
 export const BUILT_IN_PROPERTIES: { value: string; label: string }[] = [
   { value: '$pathname', label: 'Page' },
+  { value: '$host', label: 'Domain' },
   { value: '$referrer', label: 'Referrer' },
   { value: 'utm_source', label: 'UTM source' },
   { value: 'utm_medium', label: 'UTM medium' },

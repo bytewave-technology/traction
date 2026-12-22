@@ -9,6 +9,7 @@ import { cn, formatDate, plural } from '@/lib/utils';
 import { RANGES, RANGE_LABELS, useApp } from '@/context/AppContext';
 import { insightPage, KIND_NAMES } from '@/components/insights/config';
 import { InsightView } from '@/components/insights/InsightView';
+import { TimeZoneButton } from '@/components/TimeZone';
 import { Card } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm';
@@ -162,6 +163,7 @@ export function DashboardPage() {
         description={dashboard.description}
         actions={
           <>
+            <TimeZoneButton />
             <Select aria-label="Dates" value={dates} onChange={(e) => setDates(e.target.value)} className="w-52">
               <option value="">Dates of each insight</option>
               {RANGES.map((r) => <option key={r} value={r}>{RANGE_LABELS[r]}</option>)}

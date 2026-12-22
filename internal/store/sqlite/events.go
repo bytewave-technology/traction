@@ -147,15 +147,6 @@ func (s *SQLiteStore) ListEventNames(ctx context.Context, projectID string, star
 	return names, rows.Err()
 }
 
-func startOfISOWeek(t time.Time) time.Time {
-	t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
-	weekday := int(t.Weekday())
-	if weekday == 0 {
-		weekday = 7
-	}
-	return t.AddDate(0, 0, -(weekday - 1))
-}
-
 func calcDeltaPct(current, prev float64) float64 {
 	if prev == 0 {
 		if current == 0 {

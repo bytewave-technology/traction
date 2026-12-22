@@ -9,6 +9,7 @@ import { SQLBuilder } from '@/components/insights/SQLBuilder';
 import { TrendBuilder } from '@/components/insights/TrendBuilder';
 import { PathsBuilder, StickinessBuilder } from '@/components/insights/UsageBuilders';
 import { RangePicker } from '@/components/RangePicker';
+import { TimeZoneButton } from '@/components/TimeZone';
 import { PageHeader, Tabs } from '@/components/ui/page';
 
 const KINDS: Record<InsightKind, { Builder: () => React.ReactNode; ownDates?: boolean }> = {
@@ -42,7 +43,7 @@ export function InsightsPage() {
 
   return (
     <>
-      <PageHeader title="Insights" actions={!ownDates && <RangePicker />} />
+      <PageHeader title="Insights" actions={<><TimeZoneButton />{!ownDates && <RangePicker />}</>} />
       <Tabs
         label="Kinds of insight"
         className="mb-4"

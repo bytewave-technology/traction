@@ -620,6 +620,9 @@ export interface ProjectSettings {
   capture_console: boolean;
   capture_network: boolean;
   retention_days: number;
+  /** An IANA name, such as America/Sao_Paulo. */
+  timezone: string;
+  week_start: 'monday' | 'sunday';
   test_account_filters: PropertyFilter[];
   path_cleaning_rules: PathCleaningRule[];
 }

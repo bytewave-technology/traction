@@ -537,16 +537,17 @@ func handleStoreErr(w http.ResponseWriter, err error) {
 
 // parseTimeRange reads a range ending now: "24h", "7d", "12w", "6m" (months),
 // "1y", "mtd" (this month) or "ytd". Anything else is the last 30 days. Ranges
-// of days start at midnight UTC and include today: "7d" is today and the six
-// days before it, so a chart has no partial first day.
-func parseTimeRange(rangeStr string) (time.Time, time.Time) {
-	end := time.Now().UTC()
+// of days start at midnight in the project's time zone and include today: "7d"
+// is today and the six days before it, so a chart has no partial first day.
+func parseTimeRange(cal store.Calendar, rangeStr string, now time.Time) (time.Time, time.Time) {
+	end := now.UTC()
+	year, month, day := now.In(cal.Loc).Date()
 	r := strings.ToLower(strings.TrimSpace(rangeStr))
 	switch r {
 	case "mtd":
-		return time.Date(end.Year(), end.Month(), 1, 0, 0, 0, 0, time.UTC), end
+		return cal.StartOfDay(year, month, 1), end
 	case "ytd":
-		return time.Date(end.Year(), 1, 1, 0, 0, 0, 0, time.UTC), end
+		return cal.StartOfDay(year, time.January, 1), end
 	}
 	if m := rangeRe.FindStringSubmatch(r); m != nil {
 		n, _ := strconv.Atoi(m[1])
@@ -555,21 +556,27 @@ func parseTimeRange(rangeStr string) (time.Time, time.Time) {
 			case "h":
 				return end.Add(-time.Duration(n) * time.Hour), end
 			case "d":
-				return midnight(end.AddDate(0, 0, 1-n)), end
+				return cal.StartOfDay(year, month, day+1-n), end
 			case "w":
-				return midnight(end.AddDate(0, 0, 1-7*n)), end
+				return cal.StartOfDay(year, month, day+1-7*n), end
 			case "m":
-				return midnight(end.AddDate(0, -n, 1)), end
+				return cal.StartOfDay(year, month-time.Month(n), day+1), end
 			case "y":
-				return midnight(end.AddDate(-n, 0, 1)), end
+				return cal.StartOfDay(year-n, month, day+1), end
 			}
 		}
 	}
-	return midnight(end.AddDate(0, 0, -29)), end
+	return cal.StartOfDay(year, month, day-29), end
 }
 
-func midnight(t time.Time) time.Time {
-	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+// timeRange reads a range in the project's own calendar.
+func (s *Server) timeRange(ctx context.Context, projectID, rangeStr string) (start, end time.Time, err error) {
+	ps, err := s.bundle.Identity.GetProjectSettings(ctx, projectID)
+	if err != nil {
+		return start, end, err
+	}
+	start, end = parseTimeRange(ps.Calendar(), rangeStr, time.Now())
+	return start, end, nil
 }
 
 var rangeRe = regexp.MustCompile(`^(\d+)([hdwmy])$`)

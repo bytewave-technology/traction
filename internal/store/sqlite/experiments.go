@@ -370,6 +370,10 @@ type exposureRecord struct {
 }
 
 func (s *SQLiteStore) loadExperimentExposures(ctx context.Context, exp *store.Experiment, flagKey, breakdown string) (map[string]*exposureRecord, int64, map[string]map[string]int64, error) {
+	cal, err := s.calendar(ctx, exp.ProjectID)
+	if err != nil {
+		return nil, 0, nil, err
+	}
 	personMap := s.buildPersonMap(ctx, exp.ProjectID)
 	startMs := int64(0)
 	if exp.StartedAt != nil {
@@ -414,7 +418,7 @@ func (s *SQLiteStore) loadExperimentExposures(ctx context.Context, exp *store.Ex
 			continue // got a variant without taking part in the draw
 		}
 		unitID := resolvePersonID(personMap, did)
-		dayStr := time.UnixMilli(tsMs).UTC().Format("2006-01-02")
+		dayStr := cal.Wall(time.UnixMilli(tsMs)).Format("2006-01-02")
 		dayKey := dayStr + "|" + variantVal + "|" + unitID
 		if !seenDayUser[dayKey] {
 			seenDayUser[dayKey] = true

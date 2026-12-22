@@ -52,11 +52,16 @@ func (s *SQLiteStore) QueryTrends(ctx context.Context, q store.TrendsQuery) (*st
 		return nil, err
 	}
 
-	buckets := trendBuckets(q.Interval, q.Start, q.End)
+	cal, err := s.calendar(ctx, q.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+
+	buckets := trendBuckets(cal, q.Interval, q.Start, q.End)
 	if len(buckets) > maxTrendBuckets {
 		return nil, fmt.Errorf("%w: %d %s buckets is too many, pick a larger interval", store.ErrInvalid, len(buckets), q.Interval)
 	}
-	current, err := s.trendPeriod(ctx, q, q.Start, q.End, buckets, nil, formulas, testFilters, pathRules)
+	current, err := s.trendPeriod(ctx, q, cal, q.Start, q.End, buckets, nil, formulas, testFilters, pathRules)
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +70,8 @@ func (s *SQLiteStore) QueryTrends(ctx context.Context, q store.TrendsQuery) (*st
 	if q.CompareToPrevious {
 		span := q.End.Sub(q.Start)
 		prevStart, prevEnd := q.Start.Add(-span), q.Start.Add(-time.Millisecond)
-		prevBuckets := trendBuckets(q.Interval, prevStart, prevEnd)
-		previous, err := s.trendPeriod(ctx, q, prevStart, prevEnd, prevBuckets, buckets, formulas, testFilters, pathRules)
+		prevBuckets := trendBuckets(cal, q.Interval, prevStart, prevEnd)
+		previous, err := s.trendPeriod(ctx, q, cal, prevStart, prevEnd, prevBuckets, buckets, formulas, testFilters, pathRules)
 		if err != nil {
 			return nil, err
 		}
@@ -78,7 +83,7 @@ func (s *SQLiteStore) QueryTrends(ctx context.Context, q store.TrendsQuery) (*st
 // trendPeriod computes every series and formula over one period. When
 // relabel is given (the previous period), points are keyed by the current
 // period's buckets, position by position.
-func (s *SQLiteStore) trendPeriod(ctx context.Context, q store.TrendsQuery, start, end time.Time, buckets, relabel []string,
+func (s *SQLiteStore) trendPeriod(ctx context.Context, q store.TrendsQuery, cal store.Calendar, start, end time.Time, buckets, relabel []string,
 	formulas []*formulaNode, testFilters []store.PropertyFilter, pathRules string) ([]store.TrendSeriesResult, error) {
 
 	type seriesData struct {
@@ -89,7 +94,7 @@ func (s *SQLiteStore) trendPeriod(ctx context.Context, q store.TrendsQuery, star
 	all := make([]seriesData, len(q.Series))
 
 	for i, ser := range q.Series {
-		points, totals, order, err := s.trendSeries(ctx, q, ser, start, end, testFilters, pathRules)
+		points, totals, order, err := s.trendSeries(ctx, q, cal, ser, start, end, testFilters, pathRules)
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +177,7 @@ func (s *SQLiteStore) trendPeriod(ctx context.Context, q store.TrendsQuery, star
 // trendSeries runs one series: its value per breakdown value and bucket, its
 // total per breakdown value over the period, and the breakdown values from
 // the largest total down ("" when there is no breakdown).
-func (s *SQLiteStore) trendSeries(ctx context.Context, q store.TrendsQuery, ser store.TrendSeries, start, end time.Time,
+func (s *SQLiteStore) trendSeries(ctx context.Context, q store.TrendsQuery, cal store.Calendar, ser store.TrendSeries, start, end time.Time,
 	testFilters []store.PropertyFilter, pathRules string) (map[string]map[string]float64, map[string]float64, []string, error) {
 
 	eq, err := s.newEventQuery(ctx, q.ProjectID)
@@ -209,7 +214,7 @@ func (s *SQLiteStore) trendSeries(ctx context.Context, q store.TrendsQuery, ser 
 		extra = append(extra, sqlExpr{sql: "e.event_name = ?", args: []any{ser.Event}})
 	}
 
-	bucket := sqlExpr{sql: bucketSQL(q.Interval)}
+	bucket := sqlExpr{sql: bucketSQL(cal, q.Interval, start, end)}
 	query, args := eq.sql([]sqlExpr{bucket, bd, mathExpr}, base, extra, "GROUP BY 1, 2")
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -334,15 +339,42 @@ func normalizeInterval(i string) string {
 	return "day"
 }
 
-// bucketSQL labels an event's bucket in UTC, the same way trendBuckets does.
-func bucketSQL(interval string) string {
-	const ts = "e.timestamp / 1000, 'unixepoch'"
+// calendar is how the project cuts time into days and weeks.
+func (s *SQLiteStore) calendar(ctx context.Context, projectID string) (store.Calendar, error) {
+	ps, err := s.GetProjectSettings(ctx, projectID)
+	if err != nil {
+		return store.Calendar{}, err
+	}
+	return ps.Calendar(), nil
+}
+
+// wallMillis turns a column of moments between start and end into wall time
+// (see store.Calendar), with one offset for each side of a clock change.
+func wallMillis(cal store.Calendar, column string, start, end time.Time) string {
+	var cases strings.Builder
+	for t := start; ; {
+		_, offset := t.In(cal.Loc).Zone()
+		_, change := t.In(cal.Loc).ZoneBounds()
+		if change.IsZero() || change.After(end) {
+			if cases.Len() == 0 {
+				return fmt.Sprintf("(%s + %d)", column, offset*1000)
+			}
+			return fmt.Sprintf("(%s + CASE%s ELSE %d END)", column, cases.String(), offset*1000)
+		}
+		fmt.Fprintf(&cases, " WHEN %s < %d THEN %d", column, change.UnixMilli(), offset*1000)
+		t = change
+	}
+}
+
+// bucketSQL labels an event's bucket, the same way bucketLabel does.
+func bucketSQL(cal store.Calendar, interval string, start, end time.Time) string {
+	ts := wallMillis(cal, "e.timestamp", start, end) + " / 1000, 'unixepoch'"
 	switch interval {
 	case "hour":
 		return "strftime('%Y-%m-%d %H:00', " + ts + ")"
 	case "week":
-		// Monday of the event's ISO week.
-		return "date(" + ts + ", 'weekday 0', '-6 days')"
+		// Forward to the last day of the week, then back to its first.
+		return fmt.Sprintf("date(%s, 'weekday %d', '-6 days')", ts, (int(cal.WeekStart)+6)%7)
 	case "month":
 		return "strftime('%Y-%m-01', " + ts + ")"
 	default:
@@ -350,43 +382,47 @@ func bucketSQL(interval string) string {
 	}
 }
 
-func bucketLabel(interval string, t time.Time) string {
-	t = t.UTC()
+func bucketLabel(cal store.Calendar, interval string, wall time.Time) string {
 	switch interval {
 	case "hour":
-		return t.Format("2006-01-02 15:00")
+		return wall.Format("2006-01-02 15:00")
 	case "week":
-		return startOfISOWeek(t).Format("2006-01-02")
+		return cal.WallWeek(wall).Format("2006-01-02")
 	case "month":
-		return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+		return cal.WallMonth(wall).Format("2006-01-02")
 	default:
-		return t.Format("2006-01-02")
+		return wall.Format("2006-01-02")
 	}
 }
 
-func trendBuckets(interval string, start, end time.Time) []string {
+func trendBuckets(cal store.Calendar, interval string, start, end time.Time) []string {
 	var out []string
-	seen := map[string]bool{}
-	cur := start.UTC()
-	for !cur.After(end.UTC()) && len(out) <= maxTrendBuckets {
-		l := bucketLabel(interval, cur)
-		if !seen[l] {
-			seen[l] = true
+	add := func(wall time.Time) {
+		if l := bucketLabel(cal, interval, wall); len(out) == 0 || out[len(out)-1] != l {
 			out = append(out, l)
 		}
-		switch interval {
-		case "hour":
-			cur = cur.Add(time.Hour)
-		case "week":
-			cur = cur.AddDate(0, 0, 7)
-		case "month":
-			cur = time.Date(cur.Year(), cur.Month()+1, 1, 0, 0, 0, 0, time.UTC)
-		default:
-			cur = cur.AddDate(0, 0, 1)
+	}
+	if interval == "hour" {
+		// Real hours: the one a clock change skips is not a bucket.
+		for t := start; !t.After(end) && len(out) <= maxTrendBuckets; t = t.Add(time.Hour) {
+			add(cal.Wall(t))
+		}
+	} else {
+		last := cal.Wall(end)
+		for w := cal.WallDay(cal.Wall(start)); !w.After(last) && len(out) <= maxTrendBuckets; {
+			add(w)
+			switch interval {
+			case "week":
+				w = cal.WallWeek(w).AddDate(0, 0, 7)
+			case "month":
+				w = cal.WallMonth(w).AddDate(0, 1, 0)
+			default:
+				w = w.AddDate(0, 0, 1)
+			}
 		}
 	}
-	if l := bucketLabel(interval, end); !seen[l] && len(out) <= maxTrendBuckets {
-		out = append(out, l)
+	if len(out) <= maxTrendBuckets {
+		add(cal.Wall(end))
 	}
 	return out
 }

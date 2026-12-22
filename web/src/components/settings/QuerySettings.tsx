@@ -2,6 +2,7 @@ import { ArrowRight, Plus, X } from 'lucide-react';
 import { api, type FilterOperator, type FilterSource, type PathCleaningRule, type ProjectSettings, type PropertyFilter } from '@/lib/api';
 import { useInvalidate, useProjectQuery } from '@/lib/query';
 import { useApp } from '@/context/AppContext';
+import { CalendarFields } from '@/components/TimeZone';
 import { Card } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Field, Input, Select } from '@/components/ui/input';
@@ -36,12 +37,14 @@ function WithSettings({ form: Form }: { form: React.ComponentType<FormProps> }) 
       saved={settings}
       save={async (changes) => {
         await api.updateProjectSettings(currentProject.id, { ...settings, ...changes });
-        await invalidate('settings');
+        // Test accounts, page rules and the time zone change every report.
+        await invalidate();
       }}
     />
   );
 }
 
+export const CalendarSettings = () => <WithSettings form={CalendarForm} />;
 export const DataSettings = () => <WithSettings form={DataForm} />;
 export const ReplaySettings = () => <WithSettings form={ReplayForm} />;
 export const FilterSettings = () => (
@@ -50,6 +53,24 @@ export const FilterSettings = () => (
     <WithSettings form={PathsForm} />
   </div>
 );
+
+function CalendarForm({ saved, save }: FormProps) {
+  const { draft, dirty, set, reset } = useDraft({ timezone: saved.timezone, week_start: saved.week_start });
+  return (
+    <SettingsForm
+      title="Days and weeks"
+      description="Changing these recounts every chart, past days included. No data is changed."
+      dirty={dirty}
+      onDiscard={reset}
+      onSave={async () => {
+        await save(draft);
+        reset();
+      }}
+    >
+      <CalendarFields {...draft} set={set} />
+    </SettingsForm>
+  );
+}
 
 function DataForm({ saved, save }: FormProps) {
   const { currentProject, refreshProjects } = useApp();

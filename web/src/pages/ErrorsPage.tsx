@@ -6,12 +6,13 @@ import { api, type ErrorEvent, type ErrorFrame, type ErrorIssue } from '@/lib/ap
 import { useItemRoute, usePeople } from '@/lib/activity';
 import { useInvalidate, useProjectQuery } from '@/lib/query';
 import { useProjectPath, useUrlState } from '@/lib/url';
-import { cn, formatBucket, formatDate, formatDateTime, formatNumber, formatRelativeTime } from '@/lib/utils';
+import { cn, dateIn, formatBucket, formatDate, formatDateTime, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { useApp } from '@/context/AppContext';
 import { CodeBlock } from '@/components/CodeBlock';
 import { PropertyTable, SectionTitle } from '@/components/PropertyTable';
 import { SearchInput } from '@/components/SearchInput';
 import { Who } from '@/components/Who';
+import { useProjectSettings } from '@/components/TimeZone';
 import { TimeChart } from '@/components/charts/TimeChart';
 import { Badge, Card } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,15 +28,19 @@ const DAYS = 30;
 
 /** How often each error happened on each of the last 30 days. */
 function useDailyCounts() {
-  const q = useProjectQuery(['error-days'], (pid) =>
-    api.runSQL(
-      pid,
-      `SELECT issue_id, date(timestamp / 1000, 'unixepoch') AS day, COUNT(*) FROM error_events
-       WHERE timestamp >= (strftime('%s', 'now', 'start of day') - ${(DAYS - 1) * 86400}) * 1000
-       GROUP BY issue_id, day`
-    )
+  const zone = useProjectSettings()?.timezone;
+  const q = useProjectQuery(
+    ['error-days', zone],
+    (pid) =>
+      api.runSQL(
+        pid,
+        `SELECT issue_id, substr(local_time(timestamp, '${zone}'), 1, 10) AS day, COUNT(*) FROM error_events
+         WHERE timestamp >= (strftime('%s', 'now') - ${DAYS * 86400}) * 1000
+         GROUP BY issue_id, day`
+      ),
+    { enabled: Boolean(zone) }
   );
-  const today = Date.parse(new Date().toISOString().slice(0, 10));
+  const today = Date.parse(dateIn(zone ?? 'UTC', new Date()));
   const days = Array.from({ length: DAYS }, (_, i) => new Date(today - (DAYS - 1 - i) * 86_400_000).toISOString().slice(0, 10));
   const counts = new Map<string, number[]>();
   for (const [issue, day, n] of q.data?.rows ?? []) {

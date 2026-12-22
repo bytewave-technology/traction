@@ -44,17 +44,24 @@ export function formatDate(iso: string): string {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: sameYear ? undefined : 'numeric' });
 }
 
-/** A chart bucket. Buckets are cut in UTC, so they are named in UTC. */
+/** A chart bucket. It comes written in the project's time zone, so it is named as
+ *  it is written, whatever the reader's own time zone. */
 export function formatBucket(bucket: string, long = false): string {
-  const hasTime = bucket.length > 10 && !/T00:00:00Z$/.test(bucket);
-  const iso = bucket.length === 7 ? `${bucket}-01T00:00:00Z` : bucket.length === 10 ? `${bucket}T00:00:00Z` : bucket.length === 16 ? `${bucket.replace(' ', 'T')}:00Z` : bucket;
+  const hasTime = bucket.length > 10 && !/T00:00:00/.test(bucket);
+  const iso = bucket.length === 7 ? `${bucket}-01T00:00:00Z` : bucket.length === 10 ? `${bucket}T00:00:00Z` : bucket.length === 16 ? `${bucket.replace(' ', 'T')}:00Z` : `${bucket.slice(0, 19)}Z`;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return bucket;
   if (bucket.length === 7) return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
   const day = d.toLocaleDateString('en-US', { weekday: long ? 'short' : undefined, month: 'short', day: 'numeric', timeZone: 'UTC' });
   if (!hasTime) return day;
   const time = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' });
-  return long ? `${day}, ${time} UTC` : time;
+  return long ? `${day}, ${time}` : time;
+}
+
+/** The date of a moment in a time zone: "2026-12-21". */
+export function dateIn(zone: string, at: Date): string {
+  const part = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at).map((p) => [p.type, p.value]));
+  return `${part.year}-${part.month}-${part.day}`;
 }
 
 export function plural(n: number, one: string, many = `${one}s`): string {

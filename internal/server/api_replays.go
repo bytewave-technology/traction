@@ -13,7 +13,11 @@ func (s *Server) handleListReplays(w http.ResponseWriter, r *http.Request) {
 		handleStoreErr(w, err)
 		return
 	}
-	start, end := parseTimeRange(r.URL.Query().Get("range"))
+	start, end, err := s.timeRange(r.Context(), projectID, r.URL.Query().Get("range"))
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	replays, err := s.bundle.Replays.ListReplays(r.Context(), projectID, start, end, limit)
 	if err != nil {

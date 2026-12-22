@@ -10,7 +10,7 @@ import { AlertSettings } from '@/components/settings/AlertSettings';
 import { SectionHead, SettingsForm, useDraft } from '@/components/settings/form';
 import { KeySettings } from '@/components/settings/KeySettings';
 import { MaintenanceSettings, MemberSettings, PlanSettings } from '@/components/settings/OrgSettings';
-import { DataSettings, FilterSettings, ReplaySettings } from '@/components/settings/QuerySettings';
+import { CalendarSettings, DataSettings, FilterSettings, ReplaySettings } from '@/components/settings/QuerySettings';
 import { Card } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CopyButton } from '@/components/ui/copy-button';
@@ -128,6 +128,8 @@ function ProjectSettings() {
           <p className="mt-1 text-xs text-muted">Created {formatDate(currentProject.created_at)}</p>
         </div>
       </SettingsForm>
+
+      <CalendarSettings />
 
       {currentOrg?.role === 'owner' && (
         <Card>

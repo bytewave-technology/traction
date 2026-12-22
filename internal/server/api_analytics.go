@@ -15,7 +15,11 @@ func (s *Server) handleWebAnalytics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := store.WebQuery{ProjectID: projectID}
-	q.Start, q.End = parseTimeRange(r.URL.Query().Get("range"))
+	var err error
+	if q.Start, q.End, err = s.timeRange(r.Context(), projectID, r.URL.Query().Get("range")); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
 	// ?filter=page:/pricing&filter=country:BR
 	for _, f := range r.URL.Query()["filter"] {
 		field, value, ok := strings.Cut(f, ":")
@@ -40,7 +44,11 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	start, end := parseTimeRange(q.Get("range"))
+	start, end, err := s.timeRange(r.Context(), projectID, q.Get("range"))
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 
@@ -67,7 +75,11 @@ func (s *Server) handleListEventNames(w http.ResponseWriter, r *http.Request) {
 		handleStoreErr(w, err)
 		return
 	}
-	start, end := parseTimeRange(r.URL.Query().Get("range"))
+	start, end, err := s.timeRange(r.Context(), projectID, r.URL.Query().Get("range"))
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
 	names, err := s.bundle.Events.ListEventNames(r.Context(), projectID, start, end)
 	if err != nil {
 		handleStoreErr(w, err)

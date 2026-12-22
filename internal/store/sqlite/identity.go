@@ -627,6 +627,8 @@ func (s *SQLiteStore) GetProjectSettings(ctx context.Context, projectID string) 
 		CaptureConsole:   true,
 		CaptureNetwork:   true,
 		RetentionDays:    180,
+		Timezone:         "UTC",
+		WeekStart:        "monday",
 	}
 	ps.TestAccountFilters = []store.PropertyFilter{}
 	ps.PathCleaningRules = []store.PathCleaningRule{}
@@ -635,12 +637,12 @@ func (s *SQLiteStore) GetProjectSettings(ctx context.Context, projectID string) 
 	err := s.db.QueryRowContext(ctx,
 		`SELECT persistence_mode, ignored_ips, autocapture, replay_sample_rate, replay_errors_only,
 		        mask_text_selectors, block_selectors, capture_console, capture_network, retention_days,
-		        test_account_filters_json, path_cleaning_json
+		        test_account_filters_json, path_cleaning_json, timezone, week_start
 		 FROM project_settings WHERE project_id = ?`,
 		projectID,
 	).Scan(&ps.PersistenceMode, &ps.IgnoredIPs, &autoInt, &ps.ReplaySampleRate, &errOnlyInt,
 		&ps.MaskTextSelectors, &ps.BlockSelectors, &consoleInt, &netInt, &ps.RetentionDays,
-		&testFilters, &pathRules)
+		&testFilters, &pathRules, &ps.Timezone, &ps.WeekStart)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ps, nil
 	}
@@ -672,6 +674,14 @@ func (s *SQLiteStore) UpsertProjectSettings(ctx context.Context, ps *store.Proje
 	if ps.PathCleaningRules == nil {
 		ps.PathCleaningRules = []store.PathCleaningRule{}
 	}
+	loc, err := store.ParseTimezone(ps.Timezone)
+	if err != nil {
+		return err
+	}
+	ps.Timezone = loc.String()
+	if ps.WeekStart != "sunday" {
+		ps.WeekStart = "monday"
+	}
 	for _, rule := range ps.PathCleaningRules {
 		if _, err := regexp.Compile(rule.Regex); err != nil {
 			return fmt.Errorf("%w: path cleaning regex %q: %v", store.ErrInvalid, rule.Regex, err)
@@ -679,12 +689,12 @@ func (s *SQLiteStore) UpsertProjectSettings(ctx context.Context, ps *store.Proje
 	}
 	testFilters, _ := json.Marshal(ps.TestAccountFilters)
 	pathRules, _ := json.Marshal(ps.PathCleaningRules)
-	_, err := s.db.ExecContext(ctx,
+	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO project_settings
 		 (project_id, persistence_mode, ignored_ips, autocapture, replay_sample_rate, replay_errors_only,
 		  mask_text_selectors, block_selectors, capture_console, capture_network, retention_days,
-		  test_account_filters_json, path_cleaning_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		  test_account_filters_json, path_cleaning_json, timezone, week_start)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(project_id) DO UPDATE SET
 		   persistence_mode = excluded.persistence_mode,
 		   ignored_ips = excluded.ignored_ips,
@@ -697,11 +707,13 @@ func (s *SQLiteStore) UpsertProjectSettings(ctx context.Context, ps *store.Proje
 		   capture_network = excluded.capture_network,
 		   retention_days = excluded.retention_days,
 		   test_account_filters_json = excluded.test_account_filters_json,
-		   path_cleaning_json = excluded.path_cleaning_json`,
+		   path_cleaning_json = excluded.path_cleaning_json,
+		   timezone = excluded.timezone,
+		   week_start = excluded.week_start`,
 		ps.ProjectID, ps.PersistenceMode, ps.IgnoredIPs, boolToInt(ps.Autocapture),
 		ps.ReplaySampleRate, boolToInt(ps.ReplayErrorsOnly),
 		ps.MaskTextSelectors, ps.BlockSelectors, boolToInt(ps.CaptureConsole), boolToInt(ps.CaptureNetwork), ps.RetentionDays,
-		string(testFilters), string(pathRules),
+		string(testFilters), string(pathRules), ps.Timezone, ps.WeekStart,
 	)
 	return err
 }

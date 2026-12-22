@@ -3,6 +3,7 @@ import { Download, Play } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useProjectQuery } from '@/lib/query';
 import { downloadFile, plural, toCSV } from '@/lib/utils';
+import { useProjectSettings } from '@/components/TimeZone';
 import { Card } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
@@ -45,7 +46,7 @@ LIMIT 20`,
   },
   {
     label: 'Newest people',
-    query: `SELECT id, datetime(first_seen_at / 1000, 'unixepoch') AS first_seen, properties_json
+    query: `SELECT id, local_time(first_seen_at, 'UTC') AS first_seen, properties_json
 FROM persons
 ORDER BY first_seen_at DESC
 LIMIT 50`,
@@ -54,6 +55,7 @@ LIMIT 50`,
 
 export function SQLBuilder() {
   const { config, settled, update, commit } = useInsightConfig(DEFAULTS.sql, true);
+  const zone = useProjectSettings()?.timezone ?? 'UTC';
   const editor = useRef<HTMLTextAreaElement>(null);
   const text = settled.query.trim();
   const result = useProjectQuery(['insight', 'sql', settled.query], (pid) => api.runSQL(pid, settled.query), { enabled: text !== '', keepPrevious: false });
@@ -114,7 +116,7 @@ export function SQLBuilder() {
               <Play className="h-4 w-4" /> {result.isFetching ? 'Running…' : 'Run'}
             </Button>
             <span className="text-xs text-muted">
-              <kbd className="kbd-badge px-1.5">{runKey}</kbd> SQLite, read only, up to 500 rows. Times are in milliseconds.
+              <kbd className="kbd-badge px-1.5">{runKey}</kbd> SQLite, read only, up to 500 rows. Times are in milliseconds: <code>local_time(timestamp, '{zone}')</code> writes one as a date.
             </span>
           </div>
         </div>
