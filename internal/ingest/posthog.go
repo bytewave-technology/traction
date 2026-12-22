@@ -31,6 +31,18 @@ type postHogEvent struct {
 	Timestamp  string         `json:"timestamp"`
 	APIKey     string         `json:"api_key"`
 	Token      string         `json:"token"`
+	UUID       string         `json:"uuid"`
+}
+
+// postHogReply answers 200 where Traction says 202: posthog-js takes anything
+// else as a failure and sends the same events again, up to ten times.
+type postHogReply struct{ http.ResponseWriter }
+
+func (w postHogReply) WriteHeader(status int) {
+	if status == http.StatusAccepted {
+		status = http.StatusOK
+	}
+	w.ResponseWriter.WriteHeader(status)
 }
 
 // postHogBody reads a request body however the SDK packed it: plain JSON,
@@ -113,6 +125,19 @@ func decodePostHogEvents(body []byte) (string, []postHogEvent, error) {
 	return key, events, nil
 }
 
+// postHogCookieless is the one ID posthog-js gives every visitor it may not
+// store anything for (cookieless_mode). It names nobody: telling visitors
+// apart is left to the server.
+const postHogCookieless = "$posthog_cookieless"
+
+// postHogDistinctID is who an ID names, or "" for a visitor without one.
+func postHogDistinctID(id any) string {
+	if s := strings.TrimSpace(str(id)); s != postHogCookieless {
+		return s
+	}
+	return ""
+}
+
 // toRawEvent maps a PostHog event onto Traction's: the properties PostHog
 // keeps on the event ($current_url, $session_id, utm_*...) fill the
 // columns, and everything else stays a property.
@@ -121,13 +146,17 @@ func toRawEvent(ev postHogEvent) rawEventPayload {
 	if props == nil {
 		props = map[string]any{}
 	}
-	distinctID := str(ev.DistinctID)
-	if distinctID == "" {
-		distinctID = firstNonEmpty(str(props["distinct_id"]), str(props["$distinct_id"]))
+	distinctID := firstNonEmpty(postHogDistinctID(ev.DistinctID), postHogDistinctID(props["distinct_id"]), postHogDistinctID(props["$distinct_id"]))
+	// Kept, the shared ID would make everyone who signs in the same person.
+	for _, k := range []string{"distinct_id", "$distinct_id", "$anon_distinct_id", "$device_id"} {
+		if props[k] == postHogCookieless {
+			delete(props, k)
+		}
 	}
 	delete(props, "token")
 
 	raw := rawEventPayload{
+		UUID:        ev.UUID,
 		EventName:   ev.Event,
 		DistinctID:  distinctID,
 		SessionID:   str(props["$session_id"]),
@@ -148,6 +177,8 @@ func toRawEvent(ev postHogEvent) rawEventPayload {
 		country := strings.ToUpper(str(props["$geoip_country_code"]))
 		raw.Country = &country
 	}
+	// Traction finds no place by address, so it has no reason to keep one.
+	delete(props, "$ip")
 	return raw
 }
 
@@ -173,7 +204,7 @@ func (h *Handler) HandlePostHogCapture(w http.ResponseWriter, r *http.Request) {
 	for _, ev := range events {
 		raws = append(raws, toRawEvent(ev))
 	}
-	h.acceptBatch(w, r, key, raws)
+	h.acceptBatch(postHogReply{w}, r, key, raws)
 }
 
 // HandlePostHogFlags answers posthog-js and the server SDKs' flag calls
@@ -215,7 +246,7 @@ func (h *Handler) HandlePostHogFlags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	distinctID := str(req.DistinctID)
+	distinctID := postHogDistinctID(req.DistinctID)
 	if distinctID == "" {
 		distinctID = CookielessDistinctID(akc.Project.ID, auth.ClientIP(r), r.UserAgent(), time.Now().UTC())
 	}

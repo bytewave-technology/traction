@@ -54,7 +54,7 @@ func TestPostHogSDKsWorkUnchanged(t *testing.T) {
 		},
 	})
 	resp := post("/batch/", "application/json", nodeBatch, map[string]string{"User-Agent": "posthog-node/4.0.0", "CF-IPCountry": "US"})
-	if resp.StatusCode != http.StatusAccepted {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("/batch/ = %d", resp.StatusCode)
 	}
 
@@ -69,14 +69,14 @@ func TestPostHogSDKsWorkUnchanged(t *testing.T) {
 	zw := gzip.NewWriter(&gz)
 	_, _ = zw.Write(jsEvents)
 	_ = zw.Close()
-	if resp := post("/e/?compression=gzip-js&ver=1.200.0", "text/plain", gz.Bytes(), nil); resp.StatusCode != http.StatusAccepted {
+	if resp := post("/e/?compression=gzip-js&ver=1.200.0", "text/plain", gz.Bytes(), nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("/e/ gzip = %d", resp.StatusCode)
 	}
 
 	// Older posthog-js: a form whose data is base64 JSON.
 	single, _ := json.Marshal(map[string]any{"event": "clicked", "properties": map[string]any{"token": key, "distinct_id": "anon_1", "$lib": "web"}})
 	form := url.Values{"data": {base64.StdEncoding.EncodeToString(single)}}.Encode()
-	if resp := post("/i/v0/e/", "application/x-www-form-urlencoded", []byte(form), nil); resp.StatusCode != http.StatusAccepted {
+	if resp := post("/i/v0/e/", "application/x-www-form-urlencoded", []byte(form), nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("/i/v0/e/ form = %d", resp.StatusCode)
 	}
 

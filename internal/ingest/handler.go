@@ -2,6 +2,8 @@ package ingest
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -37,10 +39,10 @@ type Handler struct {
 	hub       *flags.StreamHub
 	webhooks  *webhooks.Dispatcher
 
-	keyCacheMu  sync.RWMutex
-	keyCache    map[string]*store.APIKeyContext
-	settingsMu  sync.RWMutex
-	settingsMap map[string]*store.ProjectSettings
+	keyCacheMu    sync.RWMutex
+	keyCache      map[string]*store.APIKeyContext
+	settingsMu    sync.RWMutex
+	settingsMap   map[string]*store.ProjectSettings
 	cohortCacheMu sync.RWMutex
 	cohortCache   map[string]cachedCohort
 	groupIdx      sync.Map // projectID + "\x00" + group type -> events column index
@@ -75,6 +77,8 @@ type rawBatchPayload struct {
 }
 
 type rawEventPayload struct {
+	// UUID is the sender's own ID for the event, when it has one.
+	UUID        string         `json:"uuid"`
 	EventName   string         `json:"event"`
 	EventName2  string         `json:"event_name"`
 	DistinctID  string         `json:"distinct_id"`
@@ -119,6 +123,17 @@ func (h *Handler) HandleBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.acceptBatch(w, r, payload.APIKey, payload.Events)
+}
+
+// eventID is the same for an event sent twice, as SDKs do when an answer gets
+// lost, so it is stored once. The project is part of it: nobody can take
+// another project's IDs.
+func eventID(projectID, uuid string) string {
+	if uuid = strings.TrimSpace(uuid); uuid == "" {
+		return auth.NewID("ev")
+	}
+	sum := sha256.Sum256([]byte(projectID + "|" + uuid))
+	return "ev_" + hex.EncodeToString(sum[:12])
 }
 
 // acceptBatch checks the key, origin, filters and quota, then queues the
@@ -262,7 +277,7 @@ func (h *Handler) acceptBatch(w http.ResponseWriter, r *http.Request, apiKey str
 		}
 
 		batch = append(batch, store.Event{
-			ID:             auth.NewID("ev"),
+			ID:             eventID(proj.ID, raw.UUID),
 			ProjectID:      proj.ID,
 			EventName:      name,
 			DistinctID:     distinctID,

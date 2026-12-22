@@ -26,7 +26,8 @@ func (s *SQLiteStore) InsertEventsBatch(ctx context.Context, events []store.Even
 			url, pathname, referrer, utm_source, utm_medium, utm_campaign,
 			device_type, browser, os, country, properties_json, timestamp,
 			group_0, group_1, group_2, group_3, group_4
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO NOTHING`, // An event sent again is stored once.
 	)
 	if err != nil {
 		return err
