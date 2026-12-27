@@ -14,12 +14,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/traction-analytics/traction/internal/access"
 	"github.com/traction-analytics/traction/internal/auth"
 	"github.com/traction-analytics/traction/internal/billing"
 	"github.com/traction-analytics/traction/internal/config"
 	"github.com/traction-analytics/traction/internal/flags"
 	"github.com/traction-analytics/traction/internal/ingest"
+	"github.com/traction-analytics/traction/internal/mcp"
 	"github.com/traction-analytics/traction/internal/metering"
+	"github.com/traction-analytics/traction/internal/oauth"
 	"github.com/traction-analytics/traction/internal/proxy"
 	"github.com/traction-analytics/traction/internal/sdk"
 	"github.com/traction-analytics/traction/internal/store"
@@ -47,6 +50,8 @@ type Server struct {
 	mux         *http.ServeMux
 	stopBg      chan struct{}
 	demoMu      sync.Mutex
+	oauth       *oauth.Server
+	mcp         *mcp.Server
 }
 
 func New(
@@ -81,8 +86,14 @@ func New(
 		mux:         http.NewServeMux(),
 		stopBg:      make(chan struct{}),
 	}
+	s.oauth = oauth.NewServer(bundle.Access, cfg.AppURL)
+	s.mcp = mcp.NewServer(mcp.Options{
+		AppURL: cfg.AppURL, Meta: bundle.Meta, Flags: bundle.Flags, Access: bundle.Access,
+		Dispatch: s.dispatch, MetadataURL: s.oauth.ResourceMetadataURL(),
+	})
 	s.registerRoutes()
 	s.startGuardrailMonitor()
+	s.startAccessCleanup()
 	return s
 }
 
@@ -116,6 +127,8 @@ func (s *Server) Close() {
 		s.scheduler.Stop()
 	}
 	s.authLimiter.Close()
+	s.mcp.Close()
+	s.oauth.Close()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -307,6 +320,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/projects/{projectId}/namespaces/{namespaceId}", s.requireAuth(s.handleDeleteNamespace))
 	s.mux.HandleFunc("GET /api/projects/{projectId}/metrics", s.requireAuth(s.handleListMetrics))
 	s.mux.HandleFunc("POST /api/projects/{projectId}/metrics", s.requireAuth(s.handleCreateMetric))
+	s.mux.HandleFunc("PATCH /api/projects/{projectId}/metrics/{metricId}", s.requireAuth(s.handleUpdateMetric))
 	s.mux.HandleFunc("DELETE /api/projects/{projectId}/metrics/{metricId}", s.requireAuth(s.handleDeleteMetric))
 	s.mux.HandleFunc("GET /api/projects/{projectId}/experiments/power", s.requireAuth(s.handlePowerCalculator))
 	s.mux.HandleFunc("GET /api/projects/{projectId}/experiments", s.requireAuth(s.handleListExperiments))
@@ -318,6 +332,7 @@ func (s *Server) registerRoutes() {
 	// Actions, Event Dictionary, Dashboards, Insights, Product Analytics & SQL Explorer
 	s.mux.HandleFunc("GET /api/projects/{projectId}/actions", s.requireAuth(s.handleListActions))
 	s.mux.HandleFunc("POST /api/projects/{projectId}/actions", s.requireAuth(s.handleCreateAction))
+	s.mux.HandleFunc("PATCH /api/projects/{projectId}/actions/{actionId}", s.requireAuth(s.handleUpdateAction))
 	s.mux.HandleFunc("DELETE /api/projects/{projectId}/actions/{actionId}", s.requireAuth(s.handleDeleteAction))
 	s.mux.HandleFunc("GET /api/projects/{projectId}/events/meta", s.requireAuth(s.handleListEventMeta))
 	s.mux.HandleFunc("PUT /api/projects/{projectId}/events/meta", s.requireAuth(s.handleUpsertEventMeta))
@@ -336,6 +351,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/projects/{projectId}/analytics/trends", s.requireAuth(s.serveQuery("trends", nil)))
 	s.mux.HandleFunc("GET /api/projects/{projectId}/analytics/paths", s.requireAuth(s.serveQuery("paths", pathsFromURL)))
 	s.mux.HandleFunc("GET /api/projects/{projectId}/analytics/stickiness", s.requireAuth(s.serveQuery("stickiness", stickinessFromURL)))
+	s.mux.HandleFunc("POST /api/projects/{projectId}/query", s.requireAuth(s.handleRunQuery))
 	s.mux.HandleFunc("POST /api/projects/{projectId}/sql", s.requireAuth(s.serveQuery("sql", nil)))
 
 	// Error Tracking, Source Maps, Replay Timeline, Surveys, Webhooks & Maintenance
@@ -352,10 +368,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/projects/{projectId}/surveys/{surveyId}/responses", s.requireAuth(s.handleListSurveyResponses))
 	s.mux.HandleFunc("GET /api/projects/{projectId}/webhooks", s.requireAuth(s.handleListWebhooks))
 	s.mux.HandleFunc("POST /api/projects/{projectId}/webhooks", s.requireAuth(s.handleCreateWebhook))
+	s.mux.HandleFunc("PATCH /api/projects/{projectId}/webhooks/{webhookId}", s.requireAuth(s.handleUpdateWebhook))
 	s.mux.HandleFunc("DELETE /api/projects/{projectId}/webhooks/{webhookId}", s.requireAuth(s.handleDeleteWebhook))
 	s.mux.HandleFunc("POST /api/projects/{projectId}/webhooks/{webhookId}/test", s.requireAuth(s.handleTestWebhook))
 	s.mux.HandleFunc("POST /api/orgs/{orgId}/maintenance/backup", s.requireAuth(s.handleBackupNow))
 	s.mux.HandleFunc("POST /api/orgs/{orgId}/maintenance/prune", s.requireAuth(s.handlePruneNow))
+
+	// AI agents: the MCP server, the sign-in of its apps, and what people see
+	// and control about both.
+	s.registerAccessRoutes()
 
 	// Frontend SPA (served from embedded Vite dist/)
 	s.mux.HandleFunc("/", s.handleSPA)
@@ -446,6 +467,10 @@ func (s *Server) rateLimitAuth(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if currentUser(r) != nil { // a call from the MCP server, already checked
+			next(w, r)
+			return
+		}
 		token := auth.ReadSessionToken(r)
 		if token == "" {
 			writeError(w, http.StatusUnauthorized, "authentication required")
@@ -472,6 +497,14 @@ func currentUser(r *http.Request) *store.User {
 }
 
 func (s *Server) requireOrgRole(r *http.Request, orgID, minRole string) (string, error) {
+	if g := access.GrantFrom(r.Context()); g != nil && (g.OrganizationID != orgID || !access.OrgWide(g)) {
+		return "", store.ErrForbidden
+	}
+	return s.memberRole(r, orgID, minRole)
+}
+
+// memberRole is the role of the person in an organization, when it is enough.
+func (s *Server) memberRole(r *http.Request, orgID, minRole string) (string, error) {
 	u := currentUser(r)
 	if u == nil {
 		return "", store.ErrForbidden
@@ -491,7 +524,10 @@ func (s *Server) requireProjectRole(r *http.Request, projectID, minRole string) 
 	if err != nil {
 		return nil, "", err
 	}
-	role, err := s.requireOrgRole(r, proj.OrganizationID, minRole)
+	if g := access.GrantFrom(r.Context()); g != nil && (g.OrganizationID != proj.OrganizationID || !access.AllowsProject(g, proj.ID)) {
+		return nil, "", store.ErrForbidden
+	}
+	role, err := s.memberRole(r, proj.OrganizationID, minRole)
 	if err != nil {
 		return nil, "", err
 	}
@@ -520,6 +556,10 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func handleStoreErr(w http.ResponseWriter, err error) {
+	if scope, ok := access.MissingScope(err); ok {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "missing_scope": scope})
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "resource not found")

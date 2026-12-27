@@ -496,6 +496,83 @@ export interface Survey {
   response_count: number;
 }
 
+/** One step of access to a part of the product. Each includes the ones before. */
+export interface AgentLevel {
+  action: string;
+  description: string;
+  role: Role;
+  sensitive: boolean;
+}
+
+export interface AgentResource {
+  key: string;
+  title: string;
+  group: string;
+  levels: AgentLevel[];
+  /** About the organization: out of reach of an agent limited to some projects. */
+  org_wide: boolean;
+}
+
+export interface AgentPreset {
+  key: string;
+  title: string;
+  description: string;
+  scopes: string[];
+}
+
+export type AgentPolicy = 'full' | 'read_only' | 'off';
+export type Role = OrganizationMember['role'];
+
+/** An app connected through the browser, or a token someone made. */
+export interface Agent {
+  id: string;
+  user_id: string;
+  user_email: string;
+  user_name: string;
+  kind: 'oauth' | 'token';
+  name: string;
+  scopes: string[];
+  /** Empty: every project, the future ones too. */
+  project_ids: string[] | null;
+  token_hint?: string;
+  created_at: string;
+  expires_at?: string;
+  last_used_at?: string;
+}
+
+export interface AgentActivity {
+  id: string;
+  grant_id: string;
+  grant_name: string;
+  user_email: string;
+  project_name?: string;
+  tool: string;
+  access: 'read' | 'write' | 'destructive';
+  arguments: string;
+  status: 'ok' | 'error' | 'denied' | 'waiting' | 'declined';
+  message?: string;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface AgentsInfo {
+  agents: Agent[];
+  policy: AgentPolicy;
+  role: Role;
+  /** Address of the MCP server. */
+  url: string;
+  resources: AgentResource[];
+  presets: AgentPreset[];
+}
+
+export interface ConnectInfo {
+  client: { name: string; verified_host: string; returns_to: string; on_this_computer: boolean };
+  scopes: string[];
+  organizations: { id: string; name: string; role: Role; policy: AgentPolicy; projects: { id: string; name: string }[] }[];
+  resources: AgentResource[];
+  presets: AgentPreset[];
+}
+
 export interface Webhook {
   id: string;
   name: string;
@@ -1013,6 +1090,21 @@ export const api = {
     request<{ webhook: Webhook }>(`/api/projects/${pid}/webhooks`, { method: 'POST', body: JSON.stringify(payload) }),
   deleteWebhook: (pid: string, wid: string) => request<{ ok: boolean }>(`/api/projects/${pid}/webhooks/${wid}`, { method: 'DELETE' }),
   testWebhook: (pid: string, wid: string) => request<{ ok: boolean; status: number }>(`/api/projects/${pid}/webhooks/${wid}/test`, { method: 'POST' }),
+  listAgents: (orgId: string) => request<AgentsInfo>(`/api/orgs/${orgId}/agents`),
+  createAgentToken: (orgId: string, payload: { name: string; scopes: string[]; project_ids: string[]; expires_in_days: number }) =>
+    request<{ token: string; agent: Agent }>(`/api/orgs/${orgId}/agents/tokens`, { method: 'POST', body: JSON.stringify(payload) }),
+  revokeAgent: (orgId: string, id: string) => request<{ ok: boolean }>(`/api/orgs/${orgId}/agents/${id}`, { method: 'DELETE' }),
+  setAgentPolicy: (orgId: string, policy: AgentPolicy) =>
+    request<{ policy: AgentPolicy }>(`/api/orgs/${orgId}/agents/policy`, { method: 'PUT', body: JSON.stringify({ policy }) }),
+  listAgentActivity: (orgId: string, opts: { changes: boolean; before?: string; limit: number }) => {
+    const qs = new URLSearchParams({ limit: String(opts.limit) });
+    if (opts.changes) qs.set('changes', 'true');
+    if (opts.before) qs.set('before', opts.before);
+    return request<{ activity: AgentActivity[] }>(`/api/orgs/${orgId}/agents/activity?${qs}`);
+  },
+  getConnect: (sealed: string) => request<ConnectInfo>(`/api/connect?request=${encodeURIComponent(sealed)}`),
+  answerConnect: (payload: { request: string; allow: boolean; organization_id?: string; scopes?: string[]; project_ids?: string[] }) =>
+    request<{ redirect_to: string }>('/api/connect', { method: 'POST', body: JSON.stringify(payload) }),
   backupNow: (orgId: string) => request<{ ok: boolean; path: string }>(`/api/orgs/${orgId}/maintenance/backup`, { method: 'POST' }),
   pruneNow: (orgId: string) =>
     request<{ ok: boolean; events_deleted: number; replays_deleted: number }>(`/api/orgs/${orgId}/maintenance/prune`, { method: 'POST' }),

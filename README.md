@@ -78,6 +78,35 @@ npm install ./vendor/traction-node.tgz
 curl --create-dirs -o traction/traction.go https://analytics.example.com/sdk/traction.go
 ```
 
+## Use it from an AI agent
+
+Traction is also an MCP server, at `/mcp`. Claude, Cursor, VS Code, Codex and others can query the data, launch flags, run experiments, fix errors and change settings, with 106 tools.
+
+```bash
+claude mcp add --transport http traction https://YOUR_TRACTION/mcp -s user
+```
+
+Then type `/mcp` in Claude Code to sign in. **Settings, AI agents** has the steps for the other apps, and makes tokens for scripts and CI.
+
+**What an agent may do.** You choose when you connect it: read only, read and create, full access, or a level for each part of the product, in all projects or only some. It works as you and never beyond your role, which is checked at each call.
+
+- Changing a flag in production is its own permission, also when the change comes through a cohort or an experiment.
+- What can't be undone is asked about first. An app that can show the question asks you itself. In the others the agent has to repeat the call with a code that works once, so set the app to ask before it runs those tools.
+- Owners and admins can hold everyone's agents to reading, or turn them off.
+- Every call is recorded for 90 days: who, which agent, what and with which result.
+
+**Limit one connection** by adding to the address, or with the header:
+
+| Address | Header | |
+|---|---|---|
+| `?readonly=true` | `X-Traction-Read-Only` | Only tools that read |
+| `?toolsets=flags,experiments` | `X-Traction-Toolsets` | Only some groups of tools |
+| `?tools=query_trends,list_flags` | `X-Traction-Tools` | Only these tools |
+| `?project=prj_…` | `X-Traction-Project` | Only this project |
+| `?mode=compact` | `X-Traction-Mode` | A few tools that find and run the others, for apps that slow down with many |
+
+`APP_URL` has to be the address people open, with HTTPS outside your own computer: signing in depends on it.
+
 ## Coming from PostHog
 
 Traction accepts what PostHog SDKs send, so an app already instrumented with `posthog-js`, `posthog-node` or another PostHog SDK only changes its host and key:

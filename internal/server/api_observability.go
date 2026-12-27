@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -95,8 +96,8 @@ func (s *Server) handleUploadSourceMap(w http.ResponseWriter, r *http.Request) {
 		Filename string `json:"filename"`
 		Content  string `json:"content"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
-	if err := decodeJSON(w, r, &req); err != nil || req.Release == "" || req.Filename == "" || req.Content == "" {
+	r.Body = http.MaxBytesReader(w, r.Body, 12<<20) // a 10 MiB map, escaped as JSON
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Release == "" || req.Filename == "" || req.Content == "" {
 		writeError(w, http.StatusBadRequest, "release, filename, and content are required")
 		return
 	}
@@ -292,6 +293,49 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"webhook": req})
+}
+
+func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectId")
+	if _, _, err := s.requireProjectRole(r, projectID, store.RoleAdmin); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	var req struct {
+		Name    *string  `json:"name"`
+		Events  []string `json:"events"`
+		Enabled *bool    `json:"enabled"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	hooks, err := s.bundle.Observability.ListWebhooks(r.Context(), projectID)
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	for _, h := range hooks {
+		if h.ID != r.PathValue("webhookId") {
+			continue
+		}
+		if req.Name != nil {
+			h.Name = firstNonEmptyStr(*req.Name, h.URL)
+		}
+		if req.Events != nil {
+			h.Events = req.Events
+		}
+		if req.Enabled != nil {
+			h.Enabled = *req.Enabled
+		}
+		if err := s.bundle.Observability.UpdateWebhook(r.Context(), &h); err != nil {
+			handleStoreErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"webhook": h})
+		return
+	}
+	handleStoreErr(w, store.ErrNotFound)
 }
 
 func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {

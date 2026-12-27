@@ -6,6 +6,7 @@ import { useProjectPath } from '@/lib/url';
 import { cn, formatDate } from '@/lib/utils';
 import { useApp } from '@/context/AppContext';
 import { ReverseProxySettings } from '@/components/ReverseProxySettings';
+import { AgentSettings } from '@/components/settings/AgentSettings';
 import { AlertSettings } from '@/components/settings/AlertSettings';
 import { SectionHead, SettingsForm, useDraft } from '@/components/settings/form';
 import { KeySettings } from '@/components/settings/KeySettings';
@@ -25,6 +26,7 @@ const SECTIONS = {
   replay: { label: 'Session replay', render: ReplaySettings },
   filters: { label: 'Test accounts and pages', render: FilterSettings },
   alerts: { label: 'Alerts', render: AlertSettings },
+  agents: { label: 'AI agents', render: AgentSettings },
   members: { label: 'Members', render: MemberSettings },
   proxy: { label: 'Ad blockers', render: ReverseProxySettings },
   plan: { label: 'Plan and usage', render: PlanSettings },
@@ -32,7 +34,7 @@ const SECTIONS = {
 };
 type Section = keyof typeof SECTIONS;
 const PROJECT: Section[] = ['project', 'keys', 'data', 'replay', 'filters', 'alerts'];
-const ORGANIZATION: Section[] = ['members', 'proxy', 'plan', 'maintenance'];
+const ORGANIZATION: Section[] = ['members', 'agents', 'proxy', 'plan', 'maintenance'];
 
 /** The ?tab= of old links, which Stripe still comes back to. */
 const OLD_TABS: Record<string, Section> = { projects: 'project', proxy: 'proxy', team: 'members', billing: 'plan' };

@@ -159,6 +159,16 @@ func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	current, err := s.bundle.Meta.GetMemberRole(r.Context(), orgID, targetUser.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrForbidden) {
+		handleStoreErr(w, err)
+		return
+	}
+	if current == store.RoleOwner && callerRole != store.RoleOwner {
+		writeError(w, http.StatusForbidden, "only an owner can change an owner's role")
+		return
+	}
+
 	if err := s.bundle.Meta.UpsertOrganizationMember(r.Context(), orgID, targetUser.ID, role); err != nil {
 		handleStoreErr(w, err)
 		return

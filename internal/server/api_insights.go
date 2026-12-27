@@ -51,6 +51,53 @@ func (s *Server) handleCreateAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"action": req})
 }
 
+func (s *Server) handleUpdateAction(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectId")
+	if _, _, err := s.requireProjectRole(r, projectID, store.RoleMember); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	var req struct {
+		Name        *string            `json:"name"`
+		Description *string            `json:"description"`
+		Steps       []store.ActionStep `json:"steps"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	list, err := s.bundle.Analytics.ListActions(r.Context(), projectID)
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	for _, a := range list {
+		if a.ID != r.PathValue("actionId") {
+			continue
+		}
+		if req.Name != nil {
+			if a.Name = strings.TrimSpace(*req.Name); a.Name == "" {
+				writeError(w, http.StatusBadRequest, "action name is required")
+				return
+			}
+		}
+		if req.Description != nil {
+			a.Description = strings.TrimSpace(*req.Description)
+		}
+		if req.Steps != nil {
+			a.Steps = req.Steps
+		}
+		a.UpdatedAt = time.Now().UTC()
+		if err := s.bundle.Analytics.UpdateAction(r.Context(), &a); err != nil {
+			handleStoreErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"action": a})
+		return
+	}
+	handleStoreErr(w, store.ErrNotFound)
+}
+
 func (s *Server) handleDeleteAction(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectId")
 	actionID := r.PathValue("actionId")
@@ -243,6 +290,12 @@ func (s *Server) handleCreateInsight(w http.ResponseWriter, r *http.Request) {
 	if !insightKinds[req.Kind] {
 		writeError(w, http.StatusBadRequest, "unknown insight kind")
 		return
+	}
+	if req.DashboardID != "" {
+		if _, err := s.bundle.Analytics.GetDashboard(r.Context(), projectID, req.DashboardID); err != nil {
+			handleStoreErr(w, err)
+			return
+		}
 	}
 	if req.DashboardID != "" && req.SortOrder == 0 {
 		// A new tile goes after the dashboard's others.
