@@ -30,6 +30,7 @@ const ExperimentsPage = lazy(() => import('@/pages/ExperimentsPage').then((m) =>
 const SurveysPage = lazy(() => import('@/pages/SurveysPage').then((m) => ({ default: m.SurveysPage })));
 const ReplaysPage = lazy(() => import('@/pages/ReplaysPage').then((m) => ({ default: m.ReplaysPage })));
 const ErrorsPage = lazy(() => import('@/pages/ErrorsPage').then((m) => ({ default: m.ErrorsPage })));
+const ConnectPage = lazy(() => import('@/pages/ConnectPage').then((m) => ({ default: m.ConnectPage })));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 function SignedIn({ children }: { children: React.ReactNode }) {
@@ -121,6 +122,7 @@ export default function App() {
                   <Route path="/login" element={<AuthPage mode="login" />} />
                   <Route path="/signup" element={<AuthPage mode="signup" />} />
                   <Route path="/app" element={<SignedIn><ToProject /></SignedIn>} />
+                  <Route path="/app/connect" element={<SignedIn><ConnectPage /></SignedIn>} />
                   <Route path="/app/:projectId" element={<SignedIn><ProjectShell /></SignedIn>}>
                     <Route index element={<OverviewPage />} />
                     <Route path="setup" element={<SetupPage />} />

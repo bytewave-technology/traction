@@ -45,6 +45,7 @@ var migrations = []migration{
 			`ALTER TABLE project_settings ADD COLUMN week_start TEXT NOT NULL DEFAULT 'monday'`,
 		})
 	}},
+	{version: 5, name: "agent_access", fn: func(s *SQLiteStore) error { return execStmts(s, accessStatements) }},
 }
 
 func (s *SQLiteStore) migrate() error {

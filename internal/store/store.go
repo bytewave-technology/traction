@@ -384,6 +384,7 @@ type Bundle struct {
 	Experiments   ExperimentStore
 	Analytics     AnalyticsStore
 	Observability ObservabilityStore
+	Access        AccessStore
 	Ping          func(ctx context.Context) error
 	Close         func() error
 }

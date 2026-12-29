@@ -104,6 +104,7 @@ func Open(dbPath, replayDir string) (*store.Bundle, error) {
 		Experiments:   s,
 		Analytics:     s,
 		Observability: s,
+		Access:        s,
 		Ping: func(ctx context.Context) error {
 			return db.PingContext(ctx)
 		},

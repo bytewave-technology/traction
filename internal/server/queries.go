@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 
+	"github.com/traction-analytics/traction/internal/access"
 	"github.com/traction-analytics/traction/internal/store"
 )
 
@@ -83,6 +85,13 @@ func (s *Server) runQuery(ctx context.Context, projectID, kind string, cfg []byt
 			return def
 		}
 		return r
+	}
+
+	// A saved insight can hold SQL, which reaches more than its own numbers.
+	if kind == "sql" {
+		if err := access.Require(ctx, "sql:read"); err != nil {
+			return nil, err
+		}
 	}
 
 	switch kind {
@@ -196,4 +205,31 @@ func queryRole(kind string) string {
 		return store.RoleMember
 	}
 	return store.RoleViewer
+}
+
+// handleRunQuery runs a query of any kind without saving it.
+func (s *Server) handleRunQuery(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectId")
+	if _, _, err := s.requireProjectRole(r, projectID, store.RoleViewer); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	var req struct {
+		Kind  string          `json:"kind"`
+		Query json.RawMessage `json:"query"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if _, _, err := s.requireProjectRole(r, projectID, queryRole(req.Kind)); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	res, err := s.runQuery(r.Context(), projectID, req.Kind, req.Query, "")
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

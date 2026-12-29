@@ -369,6 +369,10 @@ func (s *Server) handleListFlagRevisions(w http.ResponseWriter, r *http.Request)
 		handleStoreErr(w, err)
 		return
 	}
+	if _, err := s.bundle.Flags.GetFlag(r.Context(), projectID, flagID, ""); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	revs, err := s.bundle.Flags.ListFlagRevisions(r.Context(), flagID, envID, limit)
 	if err != nil {
@@ -432,6 +436,9 @@ func (s *Server) handleFlagPlayground(w http.ResponseWriter, r *http.Request) {
 		if envs, err := s.bundle.Flags.ListEnvironments(r.Context(), projectID); err == nil && len(envs) > 0 {
 			envID = envs[0].ID
 		}
+	} else if _, err := s.bundle.Flags.GetEnvironment(r.Context(), projectID, envID); err != nil {
+		handleStoreErr(w, err)
+		return
 	}
 	bundle, err := s.evaluator.LoadEnvBundle(r.Context(), envID)
 	if err != nil {

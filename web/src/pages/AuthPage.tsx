@@ -40,7 +40,8 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
       if (signup) {
         const res = await api.signup({ ...form, org_name: form.org_name || undefined });
         if (!(await refreshAuth())) throw new Error(NOT_KEPT);
-        navigate(`/app/${res.default_project.id}/setup`, { replace: true });
+        // Someone connecting an app goes back to that, not to the setup.
+        navigate(next ? after : `/app/${res.default_project.id}/setup`, { replace: true });
       } else {
         await api.login({ email: form.email, password: form.password });
         if (!(await refreshAuth())) throw new Error(NOT_KEPT);

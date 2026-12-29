@@ -118,6 +118,36 @@ func (s *Server) handleCreateMetric(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"metric": req})
 }
 
+func (s *Server) handleUpdateMetric(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectId")
+	if _, _, err := s.requireProjectRole(r, projectID, store.RoleMember); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	m, err := s.bundle.Experiments.GetMetric(r.Context(), projectID, r.PathValue("metricId"))
+	if err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	id, createdAt := m.ID, m.CreatedAt
+	m.FunnelSteps = append([]string(nil), m.FunnelSteps...)
+	// Decoding over what is stored keeps the fields the request leaves out.
+	if err := decodeJSON(w, r, m); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if strings.TrimSpace(m.Name) == "" {
+		writeError(w, http.StatusBadRequest, "metric name is required")
+		return
+	}
+	m.ID, m.ProjectID, m.CreatedAt, m.UpdatedAt = id, projectID, createdAt, time.Now().UTC()
+	if err := s.bundle.Experiments.UpdateMetric(r.Context(), m); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"metric": m})
+}
+
 func (s *Server) handleDeleteMetric(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectId")
 	metricID := r.PathValue("metricId")
@@ -247,6 +277,14 @@ func (s *Server) handleCreateExperiment(w http.ResponseWriter, r *http.Request) 
 		if envs, err := s.bundle.Flags.ListEnvironments(r.Context(), projectID); err == nil && len(envs) > 0 {
 			req.EnvironmentID = envs[0].ID
 		}
+	}
+	if _, err := s.bundle.Flags.GetFlag(r.Context(), projectID, req.FlagID, ""); err != nil {
+		handleStoreErr(w, err)
+		return
+	}
+	if _, err := s.bundle.Flags.GetEnvironment(r.Context(), projectID, req.EnvironmentID); err != nil {
+		handleStoreErr(w, err)
+		return
 	}
 	if len(req.Variants) < 2 {
 		req.Variants = []store.ExperimentVariant{
